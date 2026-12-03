@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stand-in for nvidia-smi in tests. Every start is logged to $FAKE_SMI_LOG.
+# --query-compute-apps prints $FAKE_SMI_APPS; -lms <ms> prints a row every interval
+# until it is stopped; anything else prints one row.
+echo "$*" >> "${FAKE_SMI_LOG:-/dev/null}"
+row='0, NVIDIA GeForce Test GPU, 7, 3, 512, 8192, 45, 12.50, 80.00, 1500, 7000, 30, P2, 0x0000000000000004, 0, 0, 2100, 4, 8, 999.99'
+case "$*" in
+  *--query-compute-apps*) [ -n "$FAKE_SMI_APPS" ] && printf '%s\n' "$FAKE_SMI_APPS"; exit 0 ;;
+esac
+ms=''
+prev=''
+for a in "$@"; do
+  [ "$prev" = "-lms" ] && ms=$a
+  prev=$a
+done
+if [ -n "$ms" ]; then
+  s=$(awk "BEGIN { print $ms / 1000 }")
+  while :; do echo "$row" || exit 0; sleep "$s"; done
+fi
+echo "$row"

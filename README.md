@@ -36,17 +36,17 @@ Commands: Show Dashboard, Pause/Resume, Restart Collector and Show Log.
 
 On Windows the extension builds `media/gpumon.cs` once per version with the installed .NET SDK and stores the result in its global storage folder. It builds a Native AOT program first, which is one native file that starts at once and needs a few megabytes of memory. That build downloads Microsoft's ILCompiler package from nuget.org the first time and needs the Visual Studio C++ build tools. If it fails, or with `gpuMonitor.collector.nativeAot` turned off, a normal .NET program is built instead, with no download. The first build can take a minute or two, and the status bar shows "building collector" while it runs. Show Log names the kind of build that was made.
 
-The collector reads the GPU performance counters through PDH and is controlled over stdin, so a change of interval or opening the dashboard never restarts it. A GPU's load, and a process's load, is that of its busiest engine, which is how Task Manager reports it.
+The collector reads the GPU performance counters through PDH and is controlled over stdin, so a change of interval or opening the dashboard never restarts it. Per-process detail, the most expensive part of a sample, is collected only while the dashboard is visible, not while it sits in a background tab. A GPU's load, and a process's load, is that of its busiest engine, which is how Task Manager reports it.
 
 NVIDIA sensors come from `nvidia-smi`, which wakes a sleeping discrete GPU, and a GPU that has been woken stays awake for minutes before Windows powers it down again. For that reason the collector reads the device power state from Windows first, and `nvidia-smi` is not started while the GPU is asleep. After 30 s without load the sensors are paused, and they return when the GPU does work. If the GPU has stayed awake for five minutes while the sensors were paused, another program is holding it, so the sensors return and the pause is not tried again for half an hour. No decision is taken from a single power reading, only from a state that has held for a while. The card shows "Sensors paused" or "Asleep" during these periods, and load and memory stay live because they come from the Windows counters. Show Log lists the power state at start and each change, names the busiest process whenever load brings the sensors back, and once an hour sums up how long the GPU was awake and which processes used it. Each GPU card also shows its busiest process.
 
 The lookup inside WSL runs only while the WSL virtual machine is doing GPU work, at most every 20 s, because each lookup counts as activity in the distribution and would stop an idle one from shutting down.
 
-Ending a process from the dashboard goes through the collector, which opens the process, compares its creation time with the one in the table and only then ends it. A PID that has been reused in the meantime is refused.
+Ending a process from the dashboard goes through the collector, which opens the process, compares its creation time with the one in the table and only then ends it. A PID that has been reused in the meantime is refused. On Linux, and for Linux processes inside WSL, the start time from `/proc` is compared the same way. Nothing is ended while monitoring is paused, while the collector is not running or when the table is out of date, and VS Code's own processes are refused.
 
 If there is no .NET SDK, or the collector cannot be started, for example under Smart App Control or AppLocker, the extension falls back to `media/gpu-collector.ps1`, the older PowerShell collector. It samples in whole seconds, has no process descriptions and reads `nvidia-smi` on every sample. Show Log reports which collector is running.
 
-On Linux the extension reads `nvidia-smi` and the amdgpu sysfs files, and on macOS it reads `ioreg`.
+On Linux, including a VS Code window connected to WSL, the extension reads `nvidia-smi` and the amdgpu sysfs files, and on macOS it reads `ioreg`. As on Windows, a focused window keeps one `nvidia-smi` running in loop mode instead of starting one per sample, and a background window makes one-shot calls at the slower rate. Without `nvidia-smi` on PATH or in `/usr/lib/wsl/lib`, none is started.
 
 ## Security notes
 
@@ -57,7 +57,17 @@ Names of GPUs, processes and WSL distributions come from outside the extension. 
 ## Install
 
 ```
-code --install-extension gpu-monitor-0.3.3.vsix
+code --install-extension gpu-monitor-0.3.4.vsix
 ```
 
 Temperature, power and clocks for Intel and AMD GPUs on Windows are not available without a kernel driver, so those cards show load and memory only.
+
+## Building
+
+```
+npm install
+npm test          # compiles, then runs the tests with node --test
+npx @vscode/vsce package --no-dependencies --skip-license
+```
+
+`npm run bench -- out focused 30` measures what the extension costs on Linux or WSL: processes started per minute, CPU of the extension and of the processes it starts, and memory. The other scenarios are `background`, `dashboard` and `hidden-dashboard`.

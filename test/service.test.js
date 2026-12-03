@@ -1,0 +1,172 @@
+'use strict';
+// GpuService on Linux (and WSL), driven against a fake nvidia-smi. Nothing here ends a
+// process that the test did not start itself.
+const test = require('node:test');
+const assert = require('node:assert');
+const cp = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { service, fakeSmi, sleep } = require('./support/load');
+const stub = require('./support/vscode');
+
+const linux = process.platform === 'linux';
+const smi = linux ? fakeSmi() : undefined;
+
+// Every service made here is disposed at the end, also when an assertion failed early,
+// so that no timer or nvidia-smi outlives the test run.
+const made = [];
+test.after(() => {
+  for (const svc of made) {
+    svc.dispose();
+  }
+});
+
+function make(config = {}) {
+  const mod = service();
+  for (const [k, v] of Object.entries({ pollIntervalMs: 500, unfocusedPollIntervalMs: 1000, ...config })) {
+    mod.vscode.config.set(k, v);
+  }
+  const svc = new mod.GpuService(stub.context(path.join(__dirname, '..')));
+  made.push(svc);
+  const snaps = [];
+  svc.onSnapshot(s => snaps.push(s));
+  return { svc, snaps, mod };
+}
+
+function sleeper() {
+  const child = cp.spawn('sleep', ['30'], { stdio: 'ignore' });
+  const exited = new Promise(r => child.on('exit', (code, signal) => r(signal)));
+  return { child, exited };
+}
+
+test('linuxStart reads field 22 even when the name holds spaces and parentheses', () => {
+  const { linuxStart } = service();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-proc-'));
+  try {
+    fs.mkdirSync(path.join(root, '77'));
+    const rest = 'S 1 77 77 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10';
+    fs.writeFileSync(path.join(root, '77', 'stat'), `77 (evil) S 1 2 3 4 (x) ${rest}\n`);
+    assert.equal(linuxStart(77, root), '987654');
+    assert.equal(linuxStart(78, root), null);
+  }
+  finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('focused: one nvidia-smi in loop mode, not one per sample', { skip: !linux }, async () => {
+  const before = smi.starts().length;
+  const { svc, snaps } = make();
+  const t0 = Date.now();
+  svc.start();
+  while (!snaps.some(s => s.adapters.length) && Date.now() - t0 < 3000) {
+    await sleep(20);
+  }
+  const firstMs = Date.now() - t0;
+  await sleep(2500);
+  svc.dispose();
+  const starts = smi.starts().slice(before);
+  assert.ok(firstMs < 1500, `first reading after ${firstMs} ms`);
+  assert.equal(starts.length, 1, starts.join('\n'));
+  assert.match(starts[0], /-lms 500/);
+  const a = snaps[snaps.length - 1].adapters[0];
+  assert.equal(a.name, 'NVIDIA GeForce Test GPU');
+  assert.equal(a.tempC, 45);
+  assert.ok(snaps.length >= 5);
+});
+
+test('background: one-shot calls at the slow rate, and back to loop mode on focus', { skip: !linux }, async () => {
+  const before = smi.starts().length;
+  const { svc } = make();
+  svc.start();
+  await sleep(300);
+  svc.setMode('slow');
+  await sleep(2300);
+  const slow = smi.starts().slice(before + 1);
+  assert.ok(slow.length >= 2 && slow.length <= 4, slow.join('\n'));
+  assert.ok(slow.every(l => !l.includes('-lms')));
+  svc.setMode('normal');
+  await sleep(300);
+  svc.dispose();
+  const last = smi.starts().slice(-1)[0];
+  assert.match(last, /-lms 500/);
+});
+
+test('dispose ends the nvidia-smi it started', { skip: !linux }, async () => {
+  const { svc } = make();
+  svc.start();
+  await sleep(300);
+  const child = svc.nv.child;
+  assert.ok(child && child.exitCode === null);
+  const exited = new Promise(r => child.on('exit', r));
+  svc.dispose();
+  await exited;
+});
+
+test('process detail: none while the dashboard is hidden, at most every 5 s while shown', { skip: !linux }, async () => {
+  smi.apps(['4321, /usr/bin/python3, 100']);
+  const before = smi.starts().length;
+  const { svc, snaps } = make();
+  svc.start();
+  svc.setProcessDetail(true, false);
+  await sleep(1200);
+  const apps = () => smi.starts().slice(before).filter(l => l.includes('--query-compute-apps')).length;
+  assert.equal(apps(), 0);
+  svc.setProcessDetail(true, true);
+  await sleep(2200);
+  assert.equal(apps(), 1);
+  assert.equal(snaps[snaps.length - 1].processes[0].pid, 4321);
+  svc.setProcessDetail(false);
+  svc.dispose();
+});
+
+test('Linux kill: refused for a changed start time, done for the listed one', { skip: !linux }, async () => {
+  const { svc, mod } = make();
+  const { child, exited } = sleeper();
+  try {
+    const start = mod.linuxStart(child.pid);
+    await assert.rejects(svc.kill(child.pid, String(Number(start) + 1)), /no longer running/);
+    await assert.rejects(svc.kill(child.pid, null), /no longer running/);
+    assert.equal(child.signalCode, null);
+    await svc.kill(child.pid, start);
+    assert.equal(await exited, 'SIGTERM');
+  }
+  finally {
+    child.kill('SIGKILL');
+    svc.dispose();
+  }
+});
+
+test('Windows collector not running: nothing is ended by PID alone', async () => {
+  const { svc } = make();
+  svc.backend = 'native';
+  const real = process.kill;
+  const calls = [];
+  process.kill = (...args) => { calls.push(args); };
+  try {
+    await assert.rejects(svc.kill(4242, '133000000000000000'), /collector is not running/);
+  }
+  finally {
+    process.kill = real;
+  }
+  assert.equal(calls.length, 0);
+  svc.dispose();
+});
+
+test('Windows collector running: the kill request carries the creation time', async () => {
+  const { svc } = make();
+  svc.backend = 'native';
+  const lines = [];
+  svc.child = { stdin: { writable: true, write: (l) => lines.push(l) }, kill() { } };
+  await assert.rejects(svc.kill(4242, 'abc'), /cannot be ended/);
+  const p = svc.kill(4242, '133000000000000000');
+  assert.deepEqual(lines, ['kill 4242 133000000000000000\n']);
+  svc.kills.get(4242)();
+  await p;
+  const q = svc.kill(4243, '1');
+  svc.kills.get(4243)('access denied or process already gone');
+  await assert.rejects(q, /access denied/);
+  svc.child = undefined;
+  svc.dispose();
+});

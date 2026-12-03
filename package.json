@@ -2,7 +2,7 @@
 	"name": "gpu-monitor",
 	"displayName": "GPU Monitor",
 	"description": "Live GPU monitoring for integrated and discrete GPUs: load, engines, VRAM, temperature, power, clocks and a per-process table with real program names, including programs inside WSL.",
-	"version": "0.3.3",
+	"version": "0.3.4",
 	"publisher": "Nub-04",
 	"author": "Nub-04",
 	"license": "MIT",
@@ -179,6 +179,8 @@
 		"vscode:prepublish": "npm run compile",
 		"compile": "tsc -p ./",
 		"watch": "tsc -watch -p ./",
+		"test": "npm run compile && node --test test/*.test.js",
+		"bench": "node bench/poll-cost.js",
 		"package": "vsce package --allow-missing-repository"
 	},
 	"devDependencies": {
