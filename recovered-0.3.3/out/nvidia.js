@@ -1,0 +1,309 @@
+"use strict";
+// NVIDIA telemetry from nvidia-smi.
+//
+// Focused windows keep one nvidia-smi running in loop mode (-lms), so NVML is
+// initialised once instead of spawning a process every sample. Background windows
+// poll with a one-shot call instead, so no NVML session stays open on a GPU that
+// could otherwise drop into its low-power state.
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.NvidiaSource = void 0;
+exports.mergeNvidia = mergeNvidia;
+exports.rowToAdapter = rowToAdapter;
+const cp = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const readline = require("readline");
+
+const BASE = ['index', 'name', 'utilization.gpu', 'utilization.memory', 'memory.used', 'memory.total',
+    'temperature.gpu', 'power.draw', 'power.limit', 'clocks.sm', 'clocks.mem', 'fan.speed'];
+// Newer fields. A driver rejects the whole query if it does not know one field, so the
+// query is tried with the current name of the clock-limit field, then with its older
+// name (it was renamed around the 535 driver branch), then with the basic fields only.
+const extra = (reasons) => ['pstate', reasons, 'utilization.encoder', 'utilization.decoder',
+    'clocks.max.sm', 'pcie.link.gen.current', 'pcie.link.width.current', 'driver_version'];
+const EXTRA_COUNT = extra('').length;
+const TIERS = [BASE.concat(extra('clocks_event_reasons.active')), BASE.concat(extra('clocks_throttle_reasons.active')), BASE];
+// nvmlClocksEventReason* bits from nvml.h. Bit 0x1 (GPU idle) is not a limit and is left out.
+const REASONS = [[0x4, 'power cap'], [0x8, 'HW slowdown'], [0x20, 'thermal (SW)'], [0x40, 'thermal (HW)'],
+    [0x80, 'power brake'], [0x200, 'board limit'], [0x400, 'reliability'], [0x10, 'sync boost'],
+    [0x2, 'app clocks'], [0x100, 'display clocks']];
+
+function num(v) {
+    if (v === undefined) {
+        return null;
+    }
+    const t = v.trim();
+    return /^-?\d+(\.\d+)?$/.test(t) ? parseFloat(t) : null;
+}
+
+function str(v) {
+    const t = (v ?? '').trim();
+    return t === '' || t.startsWith('[') ? null : t;
+}
+
+function limits(v) {
+    const t = str(v);
+    if (!t || !/^0x[0-9a-f]+$/i.test(t)) {
+        return null;
+    }
+    const bits = parseInt(t.slice(-8), 16);
+    return REASONS.filter(([b]) => (bits & b) !== 0).map(([, n]) => n);
+}
+
+function smiPath() {
+    if (process.platform !== 'win32') {
+        return 'nvidia-smi';
+    }
+    // Absolute paths only: resolving through PATH would let any user-writable PATH
+    // entry substitute its own nvidia-smi.exe.
+    const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+    const pf = process.env.ProgramW6432 || process.env.ProgramFiles || 'C:\\Program Files';
+    for (const p of [path.join(root, 'System32', 'nvidia-smi.exe'), path.join(pf, 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')]) {
+        if (fs.existsSync(p)) {
+            return p;
+        }
+    }
+    return null;
+}
+
+class NvidiaSource {
+    log;
+    exe;
+    tier = 0;
+    get fields() { return TIERS[this.tier]; }
+    /** Called with the PID of a long-running nvidia-smi, so it can be cleaned up if this host dies. */
+    onSpawn;
+    rows = new Map();
+    child;
+    timer;
+    failures = 0;
+    intervalMs = 2000;
+    stream = false;
+    running = false;
+    disabled = false;
+    constructor(log) {
+        this.log = log;
+    }
+    get available() {
+        if (this.exe === undefined) {
+            this.exe = smiPath();
+        }
+        return !!this.exe && !this.disabled;
+    }
+    get isRunning() { return this.running; }
+    /** Move to the next, smaller field set; false if already on the basic set. */
+    nextFields() {
+        if (this.tier >= TIERS.length - 1) {
+            return false;
+        }
+        this.tier++;
+        return true;
+    }
+    /** Forget the readings, so stale values are never shown for a GPU that is not being read. */
+    clear() {
+        this.rows.clear();
+    }
+    start(intervalMs, stream) {
+        if (!this.available) {
+            return;
+        }
+        if (this.running && intervalMs === this.intervalMs && stream === this.stream) {
+            return;
+        }
+        this.stop();
+        this.running = true;
+        this.intervalMs = intervalMs;
+        this.stream = stream;
+        this.run();
+    }
+    stop() {
+        if (this.child) {
+            this.onSpawn?.(0);
+        }
+        this.running = false;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = undefined;
+        }
+        if (this.child) {
+            const c = this.child;
+            this.child = undefined;
+            try { c.kill(); } catch { /* gone */ }
+        }
+    }
+    /** Rows no older than maxAgeMs, by GPU index. */
+    latest(maxAgeMs) {
+        const now = Date.now();
+        return Array.from(this.rows.values()).filter(r => now - r.at <= maxAgeMs).sort((a, b) => a.index - b.index);
+    }
+    run() {
+        if (this.stream) {
+            this.spawnStream();
+        }
+        else {
+            this.poll();
+        }
+    }
+    args() {
+        return [`--query-gpu=${this.fields.join(',')}`, '--format=csv,noheader,nounits'];
+    }
+    spawnStream() {
+        const child = cp.spawn(this.exe, [...this.args(), '-lms', String(this.intervalMs)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        this.child = child;
+        if (child.pid) {
+            this.onSpawn?.(child.pid);
+        }
+        let err = '';
+        let got = false;
+        child.stderr.on('data', d => { if (err.length < 2000) { err += d; } });
+        const rl = readline.createInterface({ input: child.stdout });
+        rl.on('line', line => {
+            if (this.parse(line)) {
+                got = true;
+                this.failures = 0;
+            }
+            else if (err.length < 2000) {
+                err += line + '\n';
+            }
+        });
+        child.on('error', e => {
+            if (e.code === 'ENOENT') {
+                this.disabled = true;
+            }
+            err += e.message;
+        });
+        child.on('exit', code => {
+            rl.close();
+            if (this.child !== child) {
+                return;
+            }
+            this.child = undefined;
+            if (this.running && !this.disabled) {
+                this.retry(err, got, code);
+            }
+        });
+    }
+    poll() {
+        cp.execFile(this.exe, this.args(), { timeout: 10000, windowsHide: true, maxBuffer: 1 << 20 }, (e, stdout, stderr) => {
+            if (!this.running) {
+                return;
+            }
+            if (e) {
+                if (e.code === 'ENOENT') {
+                    this.disabled = true;
+                    return;
+                }
+                this.retry(`${stdout}\n${stderr}`, false, e.code);
+                return;
+            }
+            let got = false;
+            for (const line of stdout.split('\n')) {
+                got = this.parse(line) || got;
+            }
+            if (!got) {
+                this.retry(stdout, false, 0);
+                return;
+            }
+            this.failures = 0;
+            this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.poll(); } }, this.intervalMs);
+        });
+    }
+    retry(err, got, code) {
+        // No usable row at all with this field set: whatever the reason, try a smaller one.
+        if (!got && this.nextFields()) {
+            this.log(`nvidia-smi gave no data${err ? ` (${err.trim().slice(0, 160)})` : ''}; trying a smaller field set`);
+            this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.run(); } }, 0);
+            return;
+        }
+        this.failures++;
+        const delay = Math.min(5000 * 2 ** (this.failures - 1), 300000);
+        this.log(`nvidia-smi exited (code ${code ?? '?'}); retrying in ${Math.round(delay / 1000)} s${err ? `: ${err.trim().slice(0, 200)}` : ''}`);
+        this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.run(); } }, delay);
+    }
+    parse(line) {
+        const f = line.split(',');
+        if (f.length < BASE.length) {
+            return false;
+        }
+        const index = num(f[0]);
+        if (index === null) {
+            return false;
+        }
+        const ext = f.length >= BASE.length + EXTRA_COUNT;
+        this.rows.set(index, {
+            index, at: Date.now(), name: f[1].trim(),
+            util: num(f[2]), memUtil: num(f[3]), memUsedMB: num(f[4]), memTotalMB: num(f[5]),
+            tempC: num(f[6]), powerW: num(f[7]), powerLimitW: num(f[8]),
+            coreClockMHz: num(f[9]), memClockMHz: num(f[10]), fanPct: num(f[11]),
+            pstate: ext ? str(f[12]) : null,
+            limits: ext ? limits(f[13]) : null,
+            encUtil: ext ? num(f[14]) : null,
+            decUtil: ext ? num(f[15]) : null,
+            maxCoreClockMHz: ext ? num(f[16]) : null,
+            pcie: ext && num(f[17]) !== null ? `Gen${num(f[17])} x${num(f[18]) ?? '?'}` : null,
+            driver: ext ? str(f[19]) : null
+        });
+        return true;
+    }
+}
+exports.NvidiaSource = NvidiaSource;
+
+const NV_KEYS = ['memUtil', 'tempC', 'powerW', 'powerLimitW', 'coreClockMHz', 'memClockMHz', 'fanPct',
+    'pstate', 'limits', 'encUtil', 'decUtil', 'maxCoreClockMHz', 'pcie', 'driver'];
+
+function norm(s) {
+    return String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Attach nvidia-smi rows to NVIDIA adapters, matching by name and then by order.
+ * Utilization stays the counter value (busiest engine, as Task Manager shows it);
+ * NVML's own figure is kept as nvmlUtil, and used when no counter value exists yet.
+ */
+function mergeNvidia(adapters, rows) {
+    if (!rows.length) {
+        return;
+    }
+    const used = new Set();
+    const free = (r) => !used.has(r.index);
+    for (const a of adapters) {
+        if (a.vendor !== 'nvidia') {
+            continue;
+        }
+        const n = norm(a.name);
+        const r = rows.find(x => free(x) && norm(x.name) === n)
+            ?? rows.find(x => free(x) && (n.includes(norm(x.name)) || norm(x.name).includes(n)))
+            ?? rows.find(free);
+        if (!r) {
+            continue;
+        }
+        used.add(r.index);
+        for (const k of NV_KEYS) {
+            a[k] = r[k] ?? null;
+        }
+        a.nvmlUtil = r.util;
+        if (a.util === null || a.util === undefined) {
+            a.util = r.util;
+        }
+        if (r.memUsedMB !== null) {
+            a.memUsedMB = r.memUsedMB;
+        }
+        if (r.memTotalMB !== null) {
+            a.memTotalMB = r.memTotalMB;
+        }
+        a.nvidia = true;
+    }
+}
+
+function rowToAdapter(r, id) {
+    const a = {
+        id, name: r.name, vendor: 'nvidia', integrated: false, util: r.util, engines: {},
+        memUsedMB: r.memUsedMB, memTotalMB: r.memTotalMB, memSharedMB: null, memSharedTotalMB: null
+    };
+    for (const k of NV_KEYS) {
+        a[k] = r[k] ?? null;
+    }
+    a.nvmlUtil = r.util;
+    a.nvidia = true;
+    return a;
+}
