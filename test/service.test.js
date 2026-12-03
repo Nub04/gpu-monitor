@@ -170,3 +170,20 @@ test('Windows collector running: the kill request carries the creation time', as
   svc.child = undefined;
   svc.dispose();
 });
+
+test('PowerShell fallback: nothing is ended, since it cannot check the PID', async () => {
+  const { svc } = make();
+  svc.backend = 'legacy';
+  const real = process.kill;
+  const calls = [];
+  process.kill = (...args) => { calls.push(args); };
+  try {
+    await assert.rejects(svc.kill(4242, null), /PowerShell collector/);
+    await assert.rejects(svc.kill(4242, undefined), /PowerShell collector/);
+  }
+  finally {
+    process.kill = real;
+  }
+  assert.equal(calls.length, 0);
+  svc.dispose();
+});

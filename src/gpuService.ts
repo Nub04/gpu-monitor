@@ -351,7 +351,7 @@ export class GpuService implements vscode.Disposable {
    * End a process. The compiled collector does it by handle after checking the process
    * creation time from the snapshot, so a PID that has been reused since is refused. On
    * Linux the start time from /proc is compared the same way. The PowerShell fallback
-   * has no creation time and ends it by PID.
+   * has no creation time to compare, so it ends nothing.
    *
    * While the compiled collector is not running (paused, or between restarts) nothing
    * can do that check, so nothing is ended.
@@ -365,8 +365,7 @@ export class GpuService implements vscode.Disposable {
       return Promise.resolve();
     }
     if (this.backend === 'legacy') {
-      process.kill(pid);
-      return Promise.resolve();
+      return Promise.reject(new Error('the PowerShell collector cannot check that the PID still belongs to the listed process, so it ends nothing'));
     }
     if (!this.child?.stdin?.writable) {
       return Promise.reject(new Error('the collector is not running, so the process cannot be checked'));

@@ -227,7 +227,7 @@ export class WslResolver {
       if (r.code === 1) {
         // kill itself failed, which for a listed process means it belongs to another
         // user: the list can be read as root, but the kill runs as the default user.
-        throw new Error('it was not permitted. It may belong to another user in the distribution');
+        throw new Error('it was not permitted, or it exited just now. It may belong to another user in the distribution');
       }
       if (r.code !== 0) {
         throw new Error(`kill exited with code ${r.code}`);

@@ -209,7 +209,8 @@ function staleReason(): string | undefined {
     return 'monitoring is paused, so the list may be out of date. Resume it and try again';
   }
   const snap = service.lastSnapshot;
-  if (!snap || !isNum(snap.ts) || Date.now() - snap.ts > Math.max(15000, service.intervalMs * 3)) {
+  // Math.abs: a snapshot dated in the future (the clock stepped back) is not current either.
+  if (!snap || !isNum(snap.ts) || Math.abs(Date.now() - snap.ts) > Math.max(15000, service.intervalMs * 3)) {
     return 'the process list is out of date. Try again in a moment';
   }
   return undefined;
@@ -231,7 +232,7 @@ async function endProcess(msg: any): Promise<void> {
     return;
   }
   const label = `${plain(p.title || p.name)} (PID ${pid}${distro ? ` in ${plain(distro)}` : ''})`;
-  if (!distro && PROTECTED.has(String(p.name).toLowerCase())) {
+  if (!distro && isProtected(p.name)) {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: it is part of Windows or WSL.`);
     return;
   }
@@ -271,6 +272,11 @@ async function endProcess(msg: any): Promise<void> {
   catch (e: any) {
     vscode.window.showErrorMessage(`Could not end ${label}: ${plain(e?.message ?? e)}`);
   }
+}
+
+/** PROTECTED lookup that ignores case, surrounding spaces and an .exe suffix. */
+export function isProtected(name: unknown): boolean {
+  return PROTECTED.has(String(name ?? '').trim().toLowerCase().replace(/\.exe$/, ''));
 }
 
 export function activate(context: vscode.ExtensionContext): void {
