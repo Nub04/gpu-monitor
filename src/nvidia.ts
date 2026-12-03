@@ -144,6 +144,8 @@ export class NvidiaSource {
   private stream = false;
   private running = false;
   private disabled = false;
+  // The field set a run of failures began with, while smaller ones are being tried.
+  private fallbackFrom: number | undefined;
   // Bumped by stop(). A one-shot call or a loop-mode child from before a restart checks
   // it, so it cannot carry on as a second loop next to the new one.
   private gen = 0;
@@ -235,6 +237,7 @@ export class NvidiaSource {
       if (this.parse(line)) {
         got = true;
         this.failures = 0;
+        this.fallbackFrom = undefined;
         this.onRows?.();
       }
       else if (err.length < 2000) {
@@ -292,17 +295,30 @@ export class NvidiaSource {
         return;
       }
       this.failures = 0;
+      this.fallbackFrom = undefined;
       this.onRows?.();
       this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.poll(); } }, this.intervalMs);
     });
   }
   private retry(err: string, got: boolean, code: number | string | null | undefined): void {
-    // No usable row at all with this field set: whatever the reason, try a smaller one.
-    if (!got && this.nextFields()) {
-      this.log(`nvidia-smi gave no data${err ? ` (${err.trim().slice(0, 160)})` : ''}; trying a smaller field set`);
-      this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.run(); } }, 0);
-      return;
+    if (!got) {
+      // No usable row at all with this field set: whatever the reason, try a smaller one.
+      const from = this.tier;
+      if (this.nextFields()) {
+        this.fallbackFrom ??= from;
+        this.log(`nvidia-smi gave no data${err ? ` (${err.trim().slice(0, 160)})` : ''}; trying a smaller field set`);
+        this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.run(); } }, 0);
+        return;
+      }
+      // The basic set failed as well, so the fields were not the cause (no driver yet,
+      // a GPU waking up, a process that could not start). Keeping the smallest set
+      // would lose the extra fields for the rest of the session; the next attempt asks
+      // for the set these failures began with.
+      if (this.fallbackFrom !== undefined) {
+        this.tier = this.fallbackFrom;
+      }
     }
+    this.fallbackFrom = undefined;
     this.failures++;
     const delay = Math.min(5000 * 2 ** (this.failures - 1), 300000);
     this.log(`nvidia-smi exited (code ${code ?? '?'}); retrying in ${Math.round(delay / 1000)} s${err ? `: ${err.trim().slice(0, 200)}` : ''}`);

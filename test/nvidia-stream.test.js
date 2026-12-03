@@ -66,6 +66,28 @@ test('a field the driver does not know moves to a smaller field set, and it stay
   }
 });
 
+test('failures that every field set shares do not give up the full field set', { skip: !linux }, async () => {
+  const restore = withEnv({ FAKE_SMI_FAIL: '1' });
+  let nv, lines;
+  try {
+    ({ nv, lines } = source());
+    nv.start(500, true);
+    // All three field sets fail; then it waits before trying again.
+    assert.ok(await until(() => lines.some(l => /retrying in/.test(l)), 3000), lines.join('\n'));
+  }
+  finally {
+    restore();
+  }
+  // The driver is back (as after a resume from sleep). A restart now must ask for
+  // the full field set again, not the basic one.
+  nv.stop();
+  nv.start(500, true);
+  assert.ok(await until(() => nv.latest(5000).length > 0, 3000), 'no reading after recovery');
+  assert.ok(nv.fields.includes('pstate'), `fields after recovery: ${nv.fields.join(',')}`);
+  assert.strictEqual(nv.latest(5000)[0].pstate, 'P2');
+  nv.stop();
+});
+
 test('a binary that cannot be started is retried, and readings come once it can', { skip: !linux }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
   const exe = path.join(dir, 'nvidia-smi');
