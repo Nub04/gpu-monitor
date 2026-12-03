@@ -171,11 +171,11 @@ try {
     }
 } catch { $script:DxgiEnumErr = $_.Exception.Message }
 
-# Driver versions by adapter name (best effort), for the DXGI adapters. Read after
-# the first snapshot: the CIM query is about a tenth of the time to that snapshot,
-# and the version is shown from the first counter snapshot on. The fallback
-# inventory below carries its own driver version.
+# Driver versions by adapter name (best effort)
 $DriverByName = @{}
+foreach ($c in @(Get-CimInstance Win32_VideoController)) {
+    if ($c.Name -and -not $DriverByName.ContainsKey($c.Name)) { $DriverByName[$c.Name] = [string]$c.DriverVersion }
+}
 
 # Fallback inventory if DXGI failed
 $Controllers = @()
@@ -495,11 +495,6 @@ $paths = Get-CounterPaths
 # at all for that whole window.
 if (-not (Write-Snapshot -samples @() -sampleMs 0 -NoCounters)) { exit 0 }
 if (-not (Test-ParentAlive)) { exit 0 }
-if ($DxgiAdapters.Count -gt 0) {
-    foreach ($c in @(Get-CimInstance Win32_VideoController)) {
-        if ($c.Name -and -not $DriverByName.ContainsKey($c.Name)) { $DriverByName[$c.Name] = [string]$c.DriverVersion }
-    }
-}
 
 # ONE streaming query for the whole session. Get-Counter enumerates the ~1500
 # '\GPU Engine(*)' instances when the query opens and reuses that expansion for
