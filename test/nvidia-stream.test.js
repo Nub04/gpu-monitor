@@ -174,3 +174,31 @@ test('loop mode stopped before its first reading keeps its field set', { skip: !
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('loop mode that hangs on the basic field set still goes back to the set the failures began with', { skip: !linux }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
+  const log = path.join(dir, 'starts');
+  // Both larger sets name pstate and are refused at once; the basic set does not, and
+  // hangs without a reading, as NVML does while a GPU is not answering.
+  const restore = withEnv({ FAKE_SMI_REJECT: 'pstate', FAKE_SMI_SILENT: '1', FAKE_SMI_LOG: log });
+  try {
+    const { nv, lines } = source();
+    nv.firstReadingMs = 0;
+    nv.start(500, true);
+    const starts = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').split('\n').filter(l => /-lms/.test(l));
+    // Full set, throttle set, basic set (hangs and is stopped), then the next attempt.
+    assert.ok(await until(() => starts().length >= 4, 25000), `${starts().join('\n')}\n${lines.join('\n')}`);
+    nv.stop();
+    const s = starts();
+    assert.ok(s[0].includes('clocks_event_reasons.active'), s[0]);
+    assert.ok(s[1].includes('clocks_throttle_reasons.active'), s[1]);
+    assert.ok(!s[2].includes('pstate'), s[2]);
+    // The hang on the basic set says nothing about the fields, so the next attempt asks
+    // for the full set again, as after any failure of the basic set.
+    assert.ok(s[3].includes('clocks_event_reasons.active'), s[3]);
+  }
+  finally {
+    restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

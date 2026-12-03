@@ -344,19 +344,19 @@ export class NvidiaSource {
     });
   }
   private retry(err: string, got: boolean, code: number | string | null | undefined, stalled = false): void {
-    // A loop stopped for hanging says nothing about the fields it was asked for: NVML or
-    // the driver did not answer at all. It is a plain failure, and keeps its field set.
-    if (!got && !stalled) {
+    if (!got) {
       // No usable row at all with this field set: whatever the reason, try a smaller one.
+      // Except for a loop stopped for hanging, which says nothing about the fields it was
+      // asked for (NVML or the driver did not answer at all): that is a plain failure.
       const from = this.tier;
-      if (this.nextFields()) {
+      if (!stalled && this.nextFields()) {
         this.fallbackFrom ??= from;
         this.log(`nvidia-smi gave no data${err ? ` (${err.trim().slice(0, 160)})` : ''}; trying a smaller field set`);
         this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.run(); } }, 0);
         return;
       }
-      // The basic set failed as well, so the fields were not the cause (no driver yet,
-      // a GPU waking up, a process that could not start). Keeping the smallest set
+      // The basic set failed as well, or a set hung, so the fields were not the cause (no
+      // driver yet, a GPU waking up, a process that could not start). Keeping a smaller set
       // would lose the extra fields for the rest of the session; the next attempt asks
       // for the set these failures began with.
       if (this.fallbackFrom !== undefined) {
