@@ -5,7 +5,7 @@
 # FAKE_SMI_FAIL=1: every GPU query fails. FAKE_SMI_STAMP=1: the power field carries the
 # time the row was printed, in epoch milliseconds, so a test can tell how old it is.
 # FAKE_SMI_REJECT=<field>: a query naming that field fails, as a driver that does not
-# know it.
+# know it. FAKE_SMI_HANG=1: loop mode prints one row and then nothing, without exiting.
 echo "$*" >> "${FAKE_SMI_LOG:-/dev/null}"
 case "$*" in
   *--query-compute-apps*) [ -n "$FAKE_SMI_APPS" ] && printf '%s\n' "$FAKE_SMI_APPS"; exit 0 ;;
@@ -27,6 +27,8 @@ for a in "$@"; do
 done
 if [ -n "$ms" ]; then
   s=$(awk "BEGIN { print $ms / 1000 }")
+  # exec, so that stopping it ends the sleep too and leaves nothing behind.
+  [ -n "$FAKE_SMI_HANG" ] && { emit; exec sleep 600; }
   while :; do emit || exit 0; sleep "$s"; done
 fi
 emit

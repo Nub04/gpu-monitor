@@ -105,3 +105,23 @@ test('a binary that cannot be started is retried, and readings come once it can'
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('loop mode that goes silent without exiting is stopped and started again', { skip: !linux }, async () => {
+  const restore = withEnv({ FAKE_SMI_HANG: '1' });
+  try {
+    const { nv, lines } = source();
+    nv.start(500, true);
+    assert.ok(await until(() => nv.latest(5000).length > 0, 3000), 'no first reading');
+    const child = nv.child;
+    assert.ok(child && child.exitCode === null && child.signalCode === null);
+    // Readings older than three intervals plus 5 s are no longer shown, so by then
+    // the loop has failed and is replaced.
+    const exited = await until(() => child.exitCode !== null || child.signalCode !== null, 9000);
+    assert.ok(exited, 'the silent nvidia-smi is still running');
+    assert.ok(await until(() => lines.some(l => /retrying in/.test(l)), 1000), lines.join('\n'));
+    nv.stop();
+  }
+  finally {
+    restore();
+  }
+});

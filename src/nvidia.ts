@@ -139,6 +139,7 @@ export class NvidiaSource {
   private readonly rows = new Map<number, NvRow>();
   private child: cp.ChildProcess | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private stall: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
   private intervalMs = 2000;
   private stream = false;
@@ -197,6 +198,10 @@ export class NvidiaSource {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
+    if (this.stall) {
+      clearTimeout(this.stall);
+      this.stall = undefined;
+    }
     if (this.child) {
       const c = this.child;
       this.child = undefined;
@@ -230,11 +235,28 @@ export class NvidiaSource {
     child.stderr!.on('data', d => { if (err.length < 2000) { err += d; } });
     const rl = readline.createInterface({ input: child.stdout! });
     const gen = this.gen;
+    // Loop mode gives a reading every interval. One that has given none for as long as
+    // a reading stays current (three intervals and 5 s) is hung, in NVML or the driver,
+    // and would otherwise be left running with nothing shown. It is stopped, and its
+    // exit is then retried like any other. One that cannot even be stopped is not
+    // replaced, so hung ones never pile up.
+    const stallMs = this.intervalMs * 3 + 5000;
+    const stall = setTimeout(() => {
+      if (this.stall === stall) {
+        this.stall = undefined;
+      }
+      if (this.child === child) {
+        err += `no reading for ${Math.round(stallMs / 1000)} s\n`;
+        try { child.kill(); } catch { /* gone */ }
+      }
+    }, stallMs);
+    this.stall = stall;
     rl.on('line', line => {
       if (gen !== this.gen) {
         return;
       }
       if (this.parse(line)) {
+        stall.refresh();
         got = true;
         this.failures = 0;
         this.fallbackFrom = undefined;
@@ -251,6 +273,10 @@ export class NvidiaSource {
       }
       ended = true;
       rl.close();
+      clearTimeout(stall);
+      if (this.stall === stall) {
+        this.stall = undefined;
+      }
       if (this.child !== child) {
         return;
       }
