@@ -4,6 +4,43 @@ import type { Snapshot } from './gpuService';
 
 const MAXH = 120;
 
+/**
+ * Load history of one adapter: a fixed ring of tenths of a percent (0..1000), so a
+ * sample costs two bytes and no array is shifted.
+ */
+export class LoadRing {
+  private readonly buf = new Uint16Array(MAXH);
+  private head = 0;
+  private n = 0;
+  /** Number of the last record() call that saw this adapter. */
+  seen = 0;
+  /** Store a load in percent, rounded to 0.1 and clamped to 0..100. */
+  push(util: number): void {
+    const t = Math.round(util * 10);
+    this.buf[this.head] = t > 1000 ? 1000 : t > 0 ? t : 0;
+    this.head = this.head + 1 === MAXH ? 0 : this.head + 1;
+    if (this.n < MAXH) {
+      this.n++;
+    }
+  }
+  get length(): number { return this.n; }
+  /** The samples, oldest first, as plain numbers. */
+  toArray(): number[] {
+    const out: number[] = new Array(this.n);
+    let i = this.head - this.n;
+    if (i < 0) {
+      i += MAXH;
+    }
+    for (let k = 0; k < this.n; k++) {
+      out[k] = this.buf[i] / 10;
+      if (++i === MAXH) {
+        i = 0;
+      }
+    }
+    return out;
+  }
+}
+
 export interface PanelState {
   paused: boolean;
   manual?: boolean;
@@ -24,7 +61,8 @@ export class GpuDashboardPanel {
    * are already filled when the dashboard opens and survive the tab being hidden
    * (the webview is torn down whenever it is not visible).
    */
-  private static readonly history = new Map<number, number[]>();
+  private static readonly history = new Map<number, LoadRing>();
+  private static stamp = 0;
   private readonly panel: vscode.WebviewPanel;
   private disposables: vscode.Disposable[] = [];
   private lastSnap: Snapshot | undefined;
@@ -32,26 +70,35 @@ export class GpuDashboardPanel {
   private opts: PanelOptions;
   static record(snap: Snapshot): void {
     const h = GpuDashboardPanel.history;
-    const live = new Set<number>();
+    const stamp = ++GpuDashboardPanel.stamp;
     for (const a of snap.adapters) {
-      live.add(a.id);
+      let ring = h.get(a.id);
+      if (ring) {
+        ring.seen = stamp;
+      }
       if (typeof a.util !== 'number' || !isFinite(a.util)) {
         continue;
       }
-      let list = h.get(a.id);
-      if (!list) {
-        h.set(a.id, list = []);
+      if (!ring) {
+        h.set(a.id, ring = new LoadRing());
+        ring.seen = stamp;
       }
-      list.push(Math.max(0, Math.min(100, Math.round(a.util * 10) / 10)));
-      if (list.length > MAXH) {
-        list.shift();
-      }
+      ring.push(a.util);
     }
-    for (const id of Array.from(h.keys())) {
-      if (!live.has(id)) {
+    // Adapters missing from this sample are dropped.
+    for (const [id, ring] of h) {
+      if (ring.seen !== stamp) {
         h.delete(id);
       }
     }
+  }
+  /** The history as posted to the webview: [id, samples oldest first][]. */
+  static historyEntries(): [number, number[]][] {
+    const out: [number, number[]][] = [];
+    for (const [id, ring] of GpuDashboardPanel.history) {
+      out.push([id, ring.toArray()]);
+    }
+    return out;
   }
   static reset(): void {
     GpuDashboardPanel.history.clear();
@@ -77,7 +124,7 @@ export class GpuDashboardPanel {
       if (msg?.type === 'ready') {
         this.panel.webview.postMessage({ type: 'state', ...this.lastState });
         if (this.lastSnap) {
-          this.panel.webview.postMessage({ type: 'snap', snap: this.lastSnap, hist: Array.from(GpuDashboardPanel.history.entries()) });
+          this.panel.webview.postMessage({ type: 'snap', snap: this.lastSnap, hist: GpuDashboardPanel.historyEntries() });
         }
       }
       else {

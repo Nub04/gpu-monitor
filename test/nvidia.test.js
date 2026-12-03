@@ -61,3 +61,23 @@ test('merges rows into NVIDIA adapters by name and keeps the counter load', () =
   assert.equal(a.id, 5);
   assert.equal(a.vendor, 'nvidia');
 });
+
+test('reads only plain decimals as numbers', () => {
+  const read = (v) => {
+    const nv = new NvidiaSource(() => { });
+    assert.equal(nv.parse(`0, GPU, ${v}, 0, 0, 0, 0, 0, 0, 0, 0, 0`), true);
+    return nv.latest(1000)[0].util;
+  };
+  const cases = { '42': 42, ' 7.25 ': 7.25, '-3': -3, '-0.5': -0.5, '00.10': 0.1, '9\r': 9,
+    '': null, '-': null, '.': null, '1.': null, '.5': null, '+1': null, '1e3': null, '1.2.3': null, '--1': null,
+    '[N/A]': null, '[Not Supported]': null, 'NaN': null, 'Infinity': null, '0x1f': null, '1_0': null, '1 2': null,
+    '١': null, '１': null };
+  for (const [v, want] of Object.entries(cases)) {
+    assert.strictEqual(read(v), want, JSON.stringify(v));
+  }
+  const nv = new NvidiaSource(() => { });
+  nv.parse(FULL.replace(', 5, 8, ', ', [N/A], 8, '));
+  assert.equal(nv.latest(1000)[0].pcie, null);
+  nv.parse(FULL.replace(', 5, 8, ', ', 4, [N/A], '));
+  assert.equal(nv.latest(1000)[0].pcie, 'Gen4 x?');
+});

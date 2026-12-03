@@ -49,12 +49,42 @@ const REASONS: [number, string][] = [[0x4, 'power cap'], [0x8, 'HW slowdown'], [
   [0x80, 'power brake'], [0x200, 'board limit'], [0x400, 'reliability'], [0x10, 'sync boost'],
   [0x2, 'app clocks'], [0x100, 'display clocks']];
 
+// True for -?digits(.digits)?, the only form read as a number. A char-code scan,
+// since this runs on every field of every sample.
+function plainDecimal(t: string): boolean {
+  const n = t.length;
+  let i = t.charCodeAt(0) === 45 ? 1 : 0;
+  const start = i;
+  while (i < n && (t.charCodeAt(i) - 48 >>> 0) < 10) {
+    i++;
+  }
+  if (i === start) {
+    return false;
+  }
+  if (i === n) {
+    return true;
+  }
+  if (t.charCodeAt(i) !== 46) {
+    return false;
+  }
+  const frac = ++i;
+  while (i < n && (t.charCodeAt(i) - 48 >>> 0) < 10) {
+    i++;
+  }
+  return i > frac && i === n;
+}
+
 function num(v: string | undefined): number | null {
   if (v === undefined) {
     return null;
   }
   const t = v.trim();
-  return /^-?\d+(\.\d+)?$/.test(t) ? parseFloat(t) : null;
+  return plainDecimal(t) ? parseFloat(t) : null;
+}
+
+function pcie(gen: string | undefined, width: string | undefined): string | null {
+  const g = num(gen);
+  return g !== null ? `Gen${g} x${num(width) ?? '?'}` : null;
 }
 
 function str(v: string | undefined): string | null {
@@ -287,7 +317,7 @@ export class NvidiaSource {
       encUtil: ext ? num(f[14]) : null,
       decUtil: ext ? num(f[15]) : null,
       maxCoreClockMHz: ext ? num(f[16]) : null,
-      pcie: ext && num(f[17]) !== null ? `Gen${num(f[17])} x${num(f[18]) ?? '?'}` : null,
+      pcie: ext ? pcie(f[17], f[18]) : null,
       driver: ext ? str(f[19]) : null
     });
     return true;
