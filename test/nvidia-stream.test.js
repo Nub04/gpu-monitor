@@ -148,3 +148,29 @@ test('a first reading that takes a while to come is waited for, not stopped', { 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('loop mode stopped before its first reading keeps its field set', { skip: !linux }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
+  const log = path.join(dir, 'starts');
+  const restore = withEnv({ FAKE_SMI_SILENT: '1', FAKE_SMI_LOG: log });
+  try {
+    const { nv, lines } = source();
+    // Down to the limit between readings (6.5 s here), so the test need not wait the
+    // full first-reading allowance.
+    nv.firstReadingMs = 0;
+    nv.start(500, true);
+    // A hang says nothing about the fields asked for, so it is a plain failure: one
+    // start, then a wait before the next, with the same fields.
+    assert.ok(await until(() => lines.some(l => /retrying in/.test(l)), 25000), lines.join('\n'));
+    nv.stop();
+    const starts = fs.readFileSync(log, 'utf8').split('\n').filter(l => /-lms/.test(l));
+    assert.strictEqual(starts.length, 1, starts.join('\n'));
+    assert.ok(starts[0].includes('clocks_event_reasons.active'), starts[0]);
+    assert.ok(!lines.some(l => /smaller field set/.test(l)), lines.join('\n'));
+    assert.ok(nv.fields.includes('clocks_event_reasons.active'), nv.fields.join(','));
+  }
+  finally {
+    restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

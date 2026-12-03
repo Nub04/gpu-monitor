@@ -235,6 +235,7 @@ export class NvidiaSource {
     }
     let err = '';
     let got = false;
+    let stalled = false;
     child.stderr!.on('data', d => { if (err.length < 2000) { err += d; } });
     const rl = readline.createInterface({ input: child.stdout! });
     const gen = this.gen;
@@ -252,6 +253,7 @@ export class NvidiaSource {
           this.stall = undefined;
         }
         if (this.child === child) {
+          stalled = true;
           err += `no reading for ${Math.round(ms / 1000)} s\n`;
           try { child.kill(); } catch { /* gone */ }
         }
@@ -297,7 +299,7 @@ export class NvidiaSource {
       }
       this.child = undefined;
       if (this.running && !this.disabled) {
-        this.retry(err, got, code);
+        this.retry(err, got, code, stalled);
       }
     };
     child.on('error', (e: NodeJS.ErrnoException) => {
@@ -341,8 +343,10 @@ export class NvidiaSource {
       this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.poll(); } }, this.intervalMs);
     });
   }
-  private retry(err: string, got: boolean, code: number | string | null | undefined): void {
-    if (!got) {
+  private retry(err: string, got: boolean, code: number | string | null | undefined, stalled = false): void {
+    // A loop stopped for hanging says nothing about the fields it was asked for: NVML or
+    // the driver did not answer at all. It is a plain failure, and keeps its field set.
+    if (!got && !stalled) {
       // No usable row at all with this field set: whatever the reason, try a smaller one.
       const from = this.tier;
       if (this.nextFields()) {
