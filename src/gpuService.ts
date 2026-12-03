@@ -148,6 +148,7 @@ export class GpuService implements vscode.Disposable {
   conf!: Conf;
   private building: Promise<string> | undefined;
   private polling = false;
+  private pollAgain = false;
   private readonly kills = new Map<number, (err?: string) => void>();
   /** Told 'building' while the collector is being compiled, which can take a minute the first time. */
   onState?: (state: 'building') => void;
@@ -304,6 +305,11 @@ export class GpuService implements vscode.Disposable {
     this.procsAt = 0;
     if (this.backend === 'native') {
       this.send(`processes ${enabled ? 1 : 0}`);
+    }
+    else if (this.backend === 'poll' && enabled && this.pollTimer) {
+      // A dashboard shown again would otherwise say "Collecting process data" until the
+      // next sample, a whole interval later.
+      this.pollOnce(this.epoch).catch(() => { });
     }
     else if (this.backend === 'legacy') {
       this.start();
@@ -884,25 +890,57 @@ export class GpuService implements vscode.Disposable {
     }
     const epoch = this.epoch;
     const tick = () => this.pollOnce(epoch).catch(() => { });
-    if (process.platform === 'linux') {
+    const nvDriven = process.platform === 'linux' && this.nv.available;
+    // When the last sample was driven by an nvidia-smi reading. The start counts as one,
+    // so the timer leaves the first reading time to arrive.
+    let rowsAt = nvDriven ? Date.now() : 0;
+    let got = false;
+    if (nvDriven) {
       // As on Windows: one nvidia-smi in loop mode while focused, one-shot calls in the
-      // background. A sample then costs no process start in the focused window. The
-      // first reading is published as soon as it arrives.
-      let first = true;
+      // background. A sample then costs no process start in the focused window.
+      // Samples follow the readings, so what is shown is never a whole interval older
+      // than its timestamp. Loop mode prints one line per GPU; they make one sample.
+      let queued = false;
       this.nv.onRows = () => {
-        if (first && epoch === this.epoch) {
-          first = false;
-          tick();
+        if (queued || epoch !== this.epoch) {
+          return;
         }
+        queued = true;
+        setImmediate(() => {
+          queued = false;
+          if (epoch === this.epoch) {
+            rowsAt = Date.now();
+            got = true;
+            tick();
+          }
+        });
       };
       this.nv.start(this.intervalMs, !this.slow);
+      // The first sample waits for the first reading, so it is not published without
+      // the GPU. If nvidia-smi gives nothing, the other adapters still show soon.
+      setTimeout(() => {
+        if (epoch === this.epoch && !got) {
+          tick();
+        }
+      }, 1500);
     }
-    tick();
-    this.pollTimer = setInterval(tick, this.intervalMs);
+    else {
+      tick();
+    }
+    // The timer only samples when no reading has done so lately: no nvidia-smi, or one
+    // that fails and waits before trying again. Then the sysfs adapters keep updating
+    // and old readings age out.
+    this.pollTimer = setInterval(() => {
+      if (Date.now() - rowsAt >= this.intervalMs * 1.5) {
+        tick();
+      }
+    }, this.intervalMs);
   }
   private async pollOnce(epoch: number): Promise<void> {
-    // A slow nvidia-smi must not let polls pile up behind each other.
+    // A slow nvidia-smi must not let polls pile up behind each other. A sample asked for
+    // meanwhile runs once afterwards, so a new reading is not left unpublished.
     if (this.polling) {
+      this.pollAgain = true;
       return;
     }
     this.polling = true;
@@ -911,6 +949,12 @@ export class GpuService implements vscode.Disposable {
     }
     finally {
       this.polling = false;
+    }
+    if (this.pollAgain) {
+      this.pollAgain = false;
+      if (this.pollTimer) {
+        await this.pollOnce(this.epoch);
+      }
     }
   }
   private async pollNow(epoch: number): Promise<void> {
@@ -942,7 +986,13 @@ export class GpuService implements vscode.Disposable {
     });
   }
   private async linuxProcesses(): Promise<ProcessRow[]> {
-    const out = await this.exec('nvidia-smi', ['--query-compute-apps=pid,process_name,used_memory', '--format=csv,noheader,nounits']);
+    // The same nvidia-smi as the GPU query: WSL keeps it in /usr/lib/wsl/lib, which is
+    // not always on PATH.
+    const smi = this.nv.command;
+    if (!smi) {
+      return [];
+    }
+    const out = await this.exec(smi, ['--query-compute-apps=pid,process_name,used_memory', '--format=csv,noheader,nounits']);
     const rows: ProcessRow[] = [];
     for (const line of out.split('\n')) {
       const f = line.split(',').map(s => s.trim());

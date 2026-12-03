@@ -114,6 +114,9 @@ export class NvidiaSource {
   private stream = false;
   private running = false;
   private disabled = false;
+  // Bumped by stop(). A one-shot call or a loop-mode child from before a restart checks
+  // it, so it cannot carry on as a second loop next to the new one.
+  private gen = 0;
   constructor(private readonly log: (m: string) => void) {
   }
   get available(): boolean {
@@ -121,6 +124,10 @@ export class NvidiaSource {
       this.exe = smiPath();
     }
     return !!this.exe && !this.disabled;
+  }
+  /** The nvidia-smi found at the first lookup, for other queries, or null. */
+  get command(): string | null {
+    return this.available ? this.exe! : null;
   }
   get isRunning(): boolean { return this.running; }
   /** Move to the next, smaller field set; false if already on the basic set. */
@@ -149,6 +156,7 @@ export class NvidiaSource {
     this.run();
   }
   stop(): void {
+    this.gen++;
     if (this.child) {
       this.onSpawn?.(0);
     }
@@ -189,7 +197,11 @@ export class NvidiaSource {
     let got = false;
     child.stderr!.on('data', d => { if (err.length < 2000) { err += d; } });
     const rl = readline.createInterface({ input: child.stdout! });
+    const gen = this.gen;
     rl.on('line', line => {
+      if (gen !== this.gen) {
+        return;
+      }
       if (this.parse(line)) {
         got = true;
         this.failures = 0;
@@ -217,8 +229,9 @@ export class NvidiaSource {
     });
   }
   private poll(): void {
+    const gen = this.gen;
     cp.execFile(this.exe!, this.args(), { timeout: 10000, windowsHide: true, maxBuffer: 1 << 20 }, (e, stdout, stderr) => {
-      if (!this.running) {
+      if (!this.running || gen !== this.gen) {
         return;
       }
       if (e) {
