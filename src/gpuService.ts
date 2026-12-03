@@ -689,7 +689,13 @@ export class GpuService implements vscode.Disposable {
         first = true;
         this.log(`first snapshot after ${Date.now() - spawnedAt} ms`);
       }
-      this.failures = 0;
+      else {
+        // Only a second snapshot counts as working. Both collectors send a counter-free
+        // first one before they open the counters, and a collector that then exits
+        // because it cannot (no GPU counters on this machine) would otherwise be
+        // restarted every 3 s for good.
+        this.failures = 0;
+      }
       this.handle(this.normalize(obj));
     });
     let ended = false;

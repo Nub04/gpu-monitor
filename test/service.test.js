@@ -187,3 +187,60 @@ test('PowerShell fallback: nothing is ended, since it cannot check the PID', asy
   assert.equal(calls.length, 0);
   svc.dispose();
 });
+
+/** A stand-in for a collector process: stdout to write lines to, and an exit to fire. */
+function fakeCollector() {
+  const { EventEmitter } = require('events');
+  const { PassThrough } = require('stream');
+  const child = new EventEmitter();
+  child.pid = 99999;
+  child.stdout = new PassThrough();
+  child.kill = () => { };
+  return child;
+}
+
+test('a collector that keeps exiting after its first snapshot is restarted less and less often', async () => {
+  const { svc, mod } = make();
+  svc.backend = 'legacy';
+  const delays = [];
+  try {
+    for (let i = 0; i < 4; i++) {
+      const child = fakeCollector();
+      svc.watch(child, svc.epoch, 'PowerShell collector');
+      // The counter-free first snapshot, then the exit that follows when the counter
+      // query cannot be opened.
+      child.stdout.write(JSON.stringify({ ts: Date.now(), platform: 'windows', adapters: [], processes: [] }) + '\n');
+      await sleep(20);
+      child.emit('exit', 1);
+      clearTimeout(svc.restartTimer);
+      svc.restartTimer = undefined;
+      const line = mod.vscode.log.filter(l => /restarting in/.test(l)).pop();
+      delays.push(Number(/restarting in (\d+) s/.exec(line)[1]));
+    }
+  }
+  finally {
+    svc.dispose();
+  }
+  assert.deepStrictEqual(delays, [3, 6, 12, 24]);
+});
+
+test('a collector that has delivered counter snapshots starts from the shortest delay again', async () => {
+  const { svc, mod } = make();
+  svc.backend = 'legacy';
+  try {
+    svc.failures = 3;
+    const child = fakeCollector();
+    svc.watch(child, svc.epoch, 'PowerShell collector');
+    for (let i = 0; i < 2; i++) {
+      child.stdout.write(JSON.stringify({ ts: Date.now(), platform: 'windows', adapters: [], processes: [] }) + '\n');
+    }
+    await sleep(20);
+    child.emit('exit', 1);
+    clearTimeout(svc.restartTimer);
+    svc.restartTimer = undefined;
+    assert.match(mod.vscode.log.filter(l => /restarting in/.test(l)).pop(), /restarting in 3 s/);
+  }
+  finally {
+    svc.dispose();
+  }
+});
