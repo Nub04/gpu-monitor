@@ -48,6 +48,15 @@ If there is no .NET SDK, or the collector cannot be started, for example under S
 
 On Linux, including a VS Code window connected to WSL, the extension reads `nvidia-smi` and the amdgpu sysfs files, and on macOS it reads `ioreg`. As on Windows, a focused window keeps one `nvidia-smi` running in loop mode instead of starting one per sample, and a background window makes one-shot calls at the slower rate. On Linux each sample is taken when a reading arrives, so the status bar and alerts are never a whole interval behind. On Windows the background `nvidia-smi` reading and the collector run on separate timers, so in a background window the NVIDIA temperature and power can be up to one slow interval old. Without `nvidia-smi` on PATH or in `/usr/lib/wsl/lib`, none is started; the one found is also used for the process list.
 
+## Performance
+
+Bitwise operators alone do not speed up much in JavaScript. The gains come from packing whole numbers and from compact arrays, so each change in the 0.3.5 pass was benchmarked before and after, and any change without a measurable gain was reverted. The search looked at the code that runs once per sample.
+
+- The load history behind the graphs is a fixed ring of 120 two-byte samples per GPU (tenths of a percent in a `Uint16Array`) instead of an array that is shifted on every sample. Recording a sample for two GPUs went from 158 ns to 38 ns, and each GPU's history uses about half the memory.
+- Numbers in the nvidia-smi output are checked with a character scan instead of a regular expression: 882 ns to 606 ns per line.
+
+Both were already small next to reading the collector's JSON line (about 11 µs per poll), so the monitor's own CPU use barely changes. Normalising adapter names once per merge was tried and reverted, since it made no measurable difference.
+
 ## Security notes
 
 The collector is built into a folder that your own user account can write to. It loads system libraries from System32 only. Before every start its folder is compared with a recorded list of files and hashes, and a changed, missing or extra file means the folder is rebuilt instead of run. The build ignores MSBuild, NuGet and SDK settings from parent folders. None of this protects against another program already running under your account, which could also change the extension itself.
@@ -57,7 +66,7 @@ Names of GPUs, processes and WSL distributions come from outside the extension. 
 ## Install
 
 ```
-code --install-extension gpu-monitor-0.3.4.vsix
+code --install-extension gpu-monitor-0.3.5.vsix
 ```
 
 Temperature, power and clocks for Intel and AMD GPUs on Windows are not available without a kernel driver, so those cards show load and memory only.
