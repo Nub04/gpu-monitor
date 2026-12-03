@@ -241,13 +241,12 @@ export class NvidiaSource {
         err += line + '\n';
       }
     });
-    child.on('error', (e: NodeJS.ErrnoException) => {
-      if (e.code === 'ENOENT') {
-        this.disabled = true;
+    let ended = false;
+    const onEnd = (code: number | string | null | undefined) => {
+      if (ended) {
+        return;
       }
-      err += e.message;
-    });
-    child.on('exit', code => {
+      ended = true;
       rl.close();
       if (this.child !== child) {
         return;
@@ -256,7 +255,19 @@ export class NvidiaSource {
       if (this.running && !this.disabled) {
         this.retry(err, got, code);
       }
+    };
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT') {
+        this.disabled = true;
+      }
+      err += e.message;
+      // A process that could not be created at all (EACCES, EAGAIN under load) reports
+      // only 'error', never 'exit', and would otherwise never be tried again.
+      if (child.pid === undefined) {
+        onEnd(e.code);
+      }
     });
+    child.on('exit', code => onEnd(code));
   }
   private poll(): void {
     const gen = this.gen;

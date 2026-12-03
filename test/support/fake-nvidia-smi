@@ -4,11 +4,16 @@
 # until it is stopped; anything else prints one row.
 # FAKE_SMI_FAIL=1: every GPU query fails. FAKE_SMI_STAMP=1: the power field carries the
 # time the row was printed, in epoch milliseconds, so a test can tell how old it is.
+# FAKE_SMI_REJECT=<field>: a query naming that field fails, as a driver that does not
+# know it.
 echo "$*" >> "${FAKE_SMI_LOG:-/dev/null}"
 case "$*" in
   *--query-compute-apps*) [ -n "$FAKE_SMI_APPS" ] && printf '%s\n' "$FAKE_SMI_APPS"; exit 0 ;;
 esac
 [ -n "$FAKE_SMI_FAIL" ] && { echo "NVIDIA-SMI has failed" >&2; exit 9; }
+case "$*" in
+  *"$FAKE_SMI_REJECT"*) [ -n "$FAKE_SMI_REJECT" ] && { echo "Field \"$FAKE_SMI_REJECT\" is not a valid field to query."; exit 2; } ;;
+esac
 emit() {
   p='12.50'
   [ -n "$FAKE_SMI_STAMP" ] && p=$(date +%s%3N)
