@@ -140,7 +140,11 @@ public static class GpuMonPower {
 }
 '@
 $script:DxgiAddTypeErr = $null
-try { Add-Type -TypeDefinition $DxgiSrc -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
+# -IgnoreWarnings: Windows PowerShell's Add-Type treats every compiler warning as an
+# error. A LIB variable naming a folder that no longer exists (left behind by an
+# uninstalled or updated Visual Studio) makes csc warn, which then threw away DXGI
+# and the battery reading altogether.
+try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
 
 $DxgiAdapters = @()
 try {
