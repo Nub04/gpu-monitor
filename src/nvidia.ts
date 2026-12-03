@@ -140,6 +140,9 @@ export class NvidiaSource {
   private child: cp.ChildProcess | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private stall: ReturnType<typeof setTimeout> | undefined;
+  // How long loop mode may take for its first reading before it counts as hung. The
+  // limit after that is the much shorter one a reading stays current for.
+  private firstReadingMs = 30000;
   private failures = 0;
   private intervalMs = 2000;
   private stream = false;
@@ -239,24 +242,36 @@ export class NvidiaSource {
     // a reading stays current (three intervals and 5 s) is hung, in NVML or the driver,
     // and would otherwise be left running with nothing shown. It is stopped, and its
     // exit is then retried like any other. One that cannot even be stopped is not
-    // replaced, so hung ones never pile up.
+    // replaced, so hung ones never pile up. The first reading gets longer: starting
+    // NVML can take many seconds on a GPU that is waking up or a busy machine.
     const stallMs = this.intervalMs * 3 + 5000;
-    const stall = setTimeout(() => {
-      if (this.stall === stall) {
-        this.stall = undefined;
-      }
-      if (this.child === child) {
-        err += `no reading for ${Math.round(stallMs / 1000)} s\n`;
-        try { child.kill(); } catch { /* gone */ }
-      }
-    }, stallMs);
-    this.stall = stall;
+    let stall!: ReturnType<typeof setTimeout>;
+    const arm = (ms: number) => {
+      const t = setTimeout(() => {
+        if (this.stall === t) {
+          this.stall = undefined;
+        }
+        if (this.child === child) {
+          err += `no reading for ${Math.round(ms / 1000)} s\n`;
+          try { child.kill(); } catch { /* gone */ }
+        }
+      }, ms);
+      stall = t;
+      this.stall = t;
+    };
+    arm(Math.max(this.firstReadingMs, stallMs));
     rl.on('line', line => {
       if (gen !== this.gen) {
         return;
       }
       if (this.parse(line)) {
-        stall.refresh();
+        if (got) {
+          stall.refresh();
+        }
+        else {
+          clearTimeout(stall);
+          arm(stallMs);
+        }
         got = true;
         this.failures = 0;
         this.fallbackFrom = undefined;

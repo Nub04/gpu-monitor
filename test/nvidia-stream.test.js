@@ -1,8 +1,8 @@
 'use strict';
 // NvidiaSource against the fake nvidia-smi when things go wrong: a field the driver
 // does not know, a run of failures that have nothing to do with the fields, a binary
-// that cannot be started, and loop mode going silent without exiting. Every process
-// here is a fake nvidia-smi this test started.
+// that cannot be started, loop mode going silent without exiting, and a first reading
+// that is slow to come. Every process here is a fake nvidia-smi this test started.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -123,5 +123,28 @@ test('loop mode that goes silent without exiting is stopped and started again', 
   }
   finally {
     restore();
+  }
+});
+
+test('a first reading that takes a while to come is waited for, not stopped', { skip: !linux }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
+  const log = path.join(dir, 'starts');
+  const restore = withEnv({ FAKE_SMI_DELAY: '8', FAKE_SMI_LOG: log });
+  try {
+    const { nv, lines } = source();
+    nv.start(500, true);
+    // NVML can take seconds to start, far longer than the gap allowed between two
+    // readings once they flow (6.5 s at this interval).
+    assert.ok(await until(() => nv.latest(5000).length > 0, 12000), `no reading: ${lines.join('\n')}`);
+    const starts = fs.readFileSync(log, 'utf8').split('\n').filter(l => /-lms/.test(l));
+    assert.strictEqual(starts.length, 1, starts.join('\n'));
+    assert.ok(starts[0].includes('clocks_event_reasons.active'), starts[0]);
+    assert.ok(nv.fields.includes('clocks_event_reasons.active'), nv.fields.join(','));
+    assert.ok(!lines.some(l => /smaller field set|retrying in/.test(l)), lines.join('\n'));
+    nv.stop();
+  }
+  finally {
+    restore();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
