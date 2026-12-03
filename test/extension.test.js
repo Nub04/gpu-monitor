@@ -118,3 +118,19 @@ test('while paused the stale list is not used to end anything', { skip: !linux }
     await exited;
   }
 });
+
+test("a process running VS Code's own executable is refused, whatever its PID", { skip: !linux }, async () => {
+  // Stands for VS Code's GPU process: another PID, the same executable as the host.
+  const { child, exited } = sleeper();
+  try {
+    const r = await open([`${child.pid}, ${process.execPath}, 64`]);
+    await endFromDashboard(r, child.pid, 'End process');
+    assert.equal(child.signalCode, null);
+    assert.ok(r.vscode.messages.some(m => /VS Code itself/.test(m.text)));
+    assert.ok(!r.vscode.messages.some(m => m.modal));
+  }
+  finally {
+    child.kill('SIGKILL');
+    await exited;
+  }
+});

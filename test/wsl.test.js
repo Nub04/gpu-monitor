@@ -67,3 +67,21 @@ test('the WSL kill script ends the process it was given', { skip: process.platfo
   assert.equal(runKillScript(child.pid, start), 0);
   assert.equal(await exited, 'SIGTERM');
 });
+
+test('a kill inside WSL that is not permitted says so', { skip: process.platform !== 'linux' }, async () => {
+  // A stand-in for wsl.exe that fails the way `kill` does for another user's process.
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-wsl-'));
+  try {
+    const exe = path.join(dir, 'wsl.exe');
+    fs.writeFileSync(exe, '#!/bin/sh\ncat >/dev/null\nexit 1\n', { mode: 0o755 });
+    const w = new WslResolver(() => { });
+    w.exe = exe;
+    await assert.rejects(w.kill('Ubuntu', 1234, '5678'), /not permitted.*another user/);
+  }
+  finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

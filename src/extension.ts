@@ -183,7 +183,7 @@ function alerts(snap: Snapshot): boolean {
 }
 
 /** A row of the process table: a Windows process, or a Linux process under vmwp. */
-type Row = Pick<ProcessRow, 'pid' | 'name' | 'title' | 'start'>;
+type Row = Pick<ProcessRow, 'pid' | 'name' | 'title' | 'start' | 'path'>;
 
 function findProcess(snap: Snapshot | undefined, pid: number, distro: string | undefined): Row | undefined {
   for (const p of snap?.processes ?? []) {
@@ -215,6 +215,13 @@ function staleReason(): string | undefined {
   return undefined;
 }
 
+function sameFile(a: unknown, b: string): boolean {
+  if (typeof a !== 'string' || !a || !b) {
+    return false;
+  }
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
 async function endProcess(msg: any): Promise<void> {
   const pid = Number(msg?.pid) | 0;
   const distro = typeof msg?.distro === 'string' ? msg.distro : undefined;
@@ -228,8 +235,9 @@ async function endProcess(msg: any): Promise<void> {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: it is part of Windows or WSL.`);
     return;
   }
-  // The extension host and the editor window behind it.
-  if (!distro && (pid === process.pid || pid === process.ppid)) {
+  // The extension host, the editor window behind it, and any other process running the
+  // editor's own executable, such as its GPU process.
+  if (!distro && (pid === process.pid || pid === process.ppid || sameFile(p.path, process.execPath))) {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: VS Code itself runs in it.`);
     return;
   }
