@@ -2,7 +2,7 @@
 	"name": "gpu-monitor",
 	"displayName": "GPU Monitor",
 	"description": "Live GPU monitoring for integrated and discrete GPUs: load, engines, VRAM, temperature, power, clocks and a per-process table with real program names, including programs inside WSL.",
-	"version": "0.3.5",
+	"version": "0.3.6",
 	"publisher": "Nub-04",
 	"author": "Nub-04",
 	"license": "MIT",
