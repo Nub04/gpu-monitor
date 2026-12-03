@@ -316,6 +316,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   const onPanelVisibility = () => {
     service?.setWatched(watching());
+    service?.setProcessDetail(!!panel(), watching());
     if (!vscode.window.state.focused && !manualPause) {
       // Shown while paused in the background: start again. Hidden: fall back to the
       // background behaviour after the usual delay.
@@ -364,13 +365,11 @@ export function activate(context: vscode.ExtensionContext): void {
       onMessage: onPanelMessage,
       onVisibility: onPanelVisibility,
       onClosed: () => {
-        service?.setProcessDetail(false);
         onPanelVisibility();
         syncWanted();
       }
     });
     syncWanted();
-    service?.setProcessDetail(true);
     onPanelVisibility();
     if (manualPause || service?.mode === 'paused') {
       panel()?.state({ paused: true, manual: manualPause });

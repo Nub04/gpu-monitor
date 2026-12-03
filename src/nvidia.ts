@@ -73,7 +73,18 @@ function limits(v: string | undefined): string[] | null {
 
 function smiPath(): string | null {
   if (process.platform !== 'win32') {
-    return 'nvidia-smi';
+    // Looked up once, so that a machine without nvidia-smi starts no process for it at
+    // all. WSL keeps it in /usr/lib/wsl/lib, which is not always on PATH.
+    const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(d => path.isAbsolute(d));
+    for (const d of [...dirs, '/usr/lib/wsl/lib']) {
+      const p = path.join(d, 'nvidia-smi');
+      try {
+        fs.accessSync(p, fs.constants.X_OK);
+        return p;
+      }
+      catch { /* not here */ }
+    }
+    return null;
   }
   // Absolute paths only: resolving through PATH would let any user-writable PATH
   // entry substitute its own nvidia-smi.exe.
@@ -93,6 +104,8 @@ export class NvidiaSource {
   get fields(): string[] { return TIERS[this.tier]; }
   /** Called with the PID of a long-running nvidia-smi, so it can be cleaned up if this host dies. */
   onSpawn?: (pid: number) => void;
+  /** Called whenever a reading has arrived. */
+  onRows?: () => void;
   private readonly rows = new Map<number, NvRow>();
   private child: cp.ChildProcess | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -180,6 +193,7 @@ export class NvidiaSource {
       if (this.parse(line)) {
         got = true;
         this.failures = 0;
+        this.onRows?.();
       }
       else if (err.length < 2000) {
         err += line + '\n';
@@ -224,6 +238,7 @@ export class NvidiaSource {
         return;
       }
       this.failures = 0;
+      this.onRows?.();
       this.timer = setTimeout(() => { this.timer = undefined; if (this.running) { this.poll(); } }, this.intervalMs);
     });
   }

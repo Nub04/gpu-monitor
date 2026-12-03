@@ -152,8 +152,10 @@ export class GpuService implements vscode.Disposable {
   private nvRunningBefore = false;
   private nvTally = { awake: 0, asleep: 0, unknown: 0, sensors: 0 };
   private readonly nvWakers = new Map<string, number>();
-  private declare applied: number;
-  private declare smi: NvidiaSource | undefined;
+  private applied = 0;
+  // Linux: the compute-process list from nvidia-smi, and when it was read.
+  private procs: ProcessRow[] = [];
+  private procsAt = 0;
   constructor(private readonly context: vscode.ExtensionContext) {
     const log = (m: string) => this.log(m);
     this.nv = new NvidiaSource(log);
@@ -270,12 +272,19 @@ export class GpuService implements vscode.Disposable {
       this.applyRates();
     }
   }
-  /** Per-process detail is only needed while the dashboard is open. */
-  setProcessDetail(enabled: boolean): void {
+  /**
+   * Per-process detail is the most expensive part of a sample and only the dashboard
+   * shows it, so it is collected while the dashboard is visible, not while it sits in
+   * a background tab. The PowerShell collector has to be restarted for every change,
+   * which is slow, so for it the dashboard only has to be open.
+   */
+  setProcessDetail(open: boolean, visible = open): void {
+    const enabled = this.backend === 'legacy' ? open : open && visible;
     if (this.wantProcesses === enabled) {
       return;
     }
     this.wantProcesses = enabled;
+    this.procsAt = 0;
     if (this.backend === 'native') {
       this.send(`processes ${enabled ? 1 : 0}`);
     }
@@ -305,6 +314,11 @@ export class GpuService implements vscode.Disposable {
     const c = this.child;
     if (c?.stdin?.writable) {
       c.stdin.write(line + '\n');
+    }
+    else if (this.pollTimer && this.nv.isRunning) {
+      // Same interval in the background (throttling turned off): only switch nvidia-smi
+      // between loop mode and one-shot calls.
+      this.nv.start(this.intervalMs, !this.slow);
     }
   }
   killWsl(distro: string, pid: number): Promise<void> {
@@ -549,6 +563,10 @@ export class GpuService implements vscode.Disposable {
       }
     }
   }
+  /**
+   * The environment for the collector and its build, without the variables that make
+   * .NET, MSBuild or NuGet load extra code or look elsewhere.
+   */
   private cleanEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const [k, v] of Object.entries(process.env)) {
@@ -561,10 +579,6 @@ export class GpuService implements vscode.Disposable {
   private buildEnv(): NodeJS.ProcessEnv {
     return { ...this.cleanEnv(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', DOTNET_CLI_UI_LANGUAGE: 'en' };
   }
-  /**
-   * The collector's environment, without the variables that make .NET, MSBuild or NuGet
-   * load extra code or look elsewhere (cleanEnv, above).
-   */
   private spawnNative(exe: string, epoch: number): void {
     const args = ['--interval', String(this.intervalMs), '--rows', String(this.rows)];
     if (this.wantProcesses) {
@@ -839,6 +853,19 @@ export class GpuService implements vscode.Disposable {
     }
     const epoch = this.epoch;
     const tick = () => this.pollOnce(epoch).catch(() => { });
+    if (process.platform === 'linux') {
+      // As on Windows: one nvidia-smi in loop mode while focused, one-shot calls in the
+      // background. A sample then costs no process start in the focused window. The
+      // first reading is published as soon as it arrives.
+      let first = true;
+      this.nv.onRows = () => {
+        if (first && epoch === this.epoch) {
+          first = false;
+          tick();
+        }
+      };
+      this.nv.start(this.intervalMs, !this.slow);
+    }
     tick();
     this.pollTimer = setInterval(tick, this.intervalMs);
   }
@@ -859,17 +886,14 @@ export class GpuService implements vscode.Disposable {
     const adapters: Adapter[] = [];
     let processes: ProcessRow[] = [];
     if (process.platform === 'linux') {
-      const smi = this.smi ??= new NvidiaSource(() => { });
-      let out = await this.exec('nvidia-smi', smi.args());
-      while (!out && smi.nextFields()) {
-        out = await this.exec('nvidia-smi', smi.args());
-      }
-      for (const line of out.split('\n')) {
-        smi.parse(line);
-      }
-      smi.latest(60000).forEach((r, i) => adapters.push(rowToAdapter(r, i)));
+      this.nv.latest(this.intervalMs * 3 + 5000).forEach((r, i) => adapters.push(rowToAdapter(r, i)));
       if (adapters.length && this.wantProcesses) {
-        processes = await this.linuxProcesses();
+        // A second nvidia-smi call, so it is made at most every 5 s.
+        if (Date.now() - this.procsAt >= 5000) {
+          this.procsAt = Date.now();
+          this.procs = await this.linuxProcesses();
+        }
+        processes = this.procs;
       }
       adapters.push(...this.collectLinuxSysfs(adapters.length));
     }
