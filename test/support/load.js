@@ -45,6 +45,7 @@ function fakeSmi() {
   fs.writeFileSync(log, '');
   process.env.PATH = dir + path.delimiter + process.env.PATH;
   process.env.FAKE_SMI_LOG = log;
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
   return {
     starts: () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean),
     apps: (rows) => { process.env.FAKE_SMI_APPS = rows.join('\n'); }
