@@ -1,0 +1,190 @@
+{
+	"name": "gpu-monitor",
+	"displayName": "GPU Monitor",
+	"description": "Live GPU monitoring for integrated and discrete GPUs: load, engines, VRAM, temperature, power, clocks and a per-process table with real program names, including programs inside WSL.",
+	"version": "0.3.3",
+	"publisher": "Nub-04",
+	"author": "Nub-04",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.146.0"
+	},
+	"categories": [
+		"Other",
+		"Visualization"
+	],
+	"keywords": [
+		"gpu",
+		"nvidia",
+		"monitor",
+		"vram",
+		"hardware"
+	],
+	"extensionKind": [
+		"ui",
+		"workspace"
+	],
+	"activationEvents": [
+		"onStartupFinished"
+	],
+	"main": "./out/extension.js",
+	"contributes": {
+		"commands": [
+			{
+				"command": "gpuMonitor.showDashboard",
+				"title": "GPU Monitor: Show Dashboard"
+			},
+			{
+				"command": "gpuMonitor.togglePause",
+				"title": "GPU Monitor: Pause/Resume"
+			},
+			{
+				"command": "gpuMonitor.restart",
+				"title": "GPU Monitor: Restart Collector"
+			},
+			{
+				"command": "gpuMonitor.showLog",
+				"title": "GPU Monitor: Show Log"
+			}
+		],
+		"configuration": {
+			"title": "GPU Monitor",
+			"properties": {
+				"gpuMonitor.pollIntervalMs": {
+					"type": "number",
+					"default": 2000,
+					"minimum": 500,
+					"description": "Sampling interval while this window is focused (milliseconds).",
+					"scope": "application"
+				},
+				"gpuMonitor.unfocusedPollIntervalMs": {
+					"type": "number",
+					"default": 30000,
+					"minimum": 500,
+					"description": "Sampling interval while this window is in the background and the dashboard is not visible (milliseconds). Set it equal to pollIntervalMs to turn background throttling off.",
+					"scope": "application"
+				},
+				"gpuMonitor.unfocusedDelayMs": {
+					"type": "number",
+					"default": 15000,
+					"minimum": 0,
+					"description": "How long the window must stay in the background before sampling slows or pauses (milliseconds).",
+					"scope": "application"
+				},
+				"gpuMonitor.pauseOnBatteryWhenUnfocused": {
+					"type": "boolean",
+					"default": true,
+					"description": "Stop sampling entirely while this window is in the background, the dashboard is not visible and the computer is on battery. Sampling resumes when the window is focused again.",
+					"scope": "application"
+				},
+				"gpuMonitor.processes.maxRows": {
+					"type": "number",
+					"default": 30,
+					"minimum": 5,
+					"maximum": 200,
+					"description": "Maximum number of rows in the dashboard's process table.",
+					"scope": "application"
+				},
+				"gpuMonitor.collector.efficiencyMode": {
+					"type": "boolean",
+					"default": true,
+					"description": "Windows: run the collector at below-normal priority with EcoQoS, so it prefers efficiency cores. Readings are unaffected.",
+					"scope": "application"
+				},
+				"gpuMonitor.collector.nativeAot": {
+					"type": "boolean",
+					"default": true,
+					"scope": "application",
+					"description": "Windows: build the collector as a Native AOT program, which starts faster and uses less memory. The first build downloads Microsoft's ILCompiler package from nuget.org and needs the Visual Studio C++ build tools. If it fails, or with this turned off, a normal .NET program is built with no download."
+				},
+				"gpuMonitor.nvidia.allowSleep": {
+					"type": "boolean",
+					"default": true,
+					"description": "Windows: do not start reading NVIDIA sensors (temperature, power, clocks) while the discrete GPU is asleep, and pause them after it has been idle for 30 s, so that monitoring does not wake it or keep it awake. Load and memory are still shown. If the GPU stays awake for 5 minutes anyway, the sensors return. Turn this off to read the sensors all the time.",
+					"scope": "application"
+				},
+				"gpuMonitor.wsl.processLookup": {
+					"type": "string",
+					"default": "user",
+					"enum": [
+						"off",
+						"user",
+						"root"
+					],
+					"enumDescriptions": [
+						"Do not look inside WSL. GPU work in WSL is shown as vmwp.exe only.",
+						"Look as the distribution's default user. Processes of other Linux users, such as services running as root, are not listed.",
+						"Look as root inside the distribution, which also lists other users' processes."
+					],
+					"description": "Whether the dashboard lists the Linux processes behind the WSL virtual machine while it is using the GPU.",
+					"scope": "application"
+				},
+				"gpuMonitor.statusBar.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show live GPU stats in the status bar.",
+					"scope": "application"
+				},
+				"gpuMonitor.statusBar.format": {
+					"type": "string",
+					"default": "compact",
+					"enum": [
+						"compact",
+						"detailed"
+					],
+					"enumDescriptions": [
+						"Load and temperature, for example 'iGPU 12% · dGPU 34% 61°'.",
+						"Adds VRAM and power draw."
+					],
+					"description": "How much the status bar item shows.",
+					"scope": "application"
+				},
+				"gpuMonitor.statusBar.adapters": {
+					"type": "string",
+					"default": "all",
+					"enum": [
+						"all",
+						"discrete",
+						"integrated"
+					],
+					"description": "Which GPUs the status bar item shows.",
+					"scope": "application"
+				},
+				"gpuMonitor.alerts.temperatureC": {
+					"type": "number",
+					"default": 0,
+					"minimum": 0,
+					"description": "Warn once when a GPU reaches this temperature (°C), and highlight the status bar item until it cools 5 °C below it. 0 turns the alert off.",
+					"scope": "application"
+				},
+				"gpuMonitor.alerts.vramPercent": {
+					"type": "number",
+					"default": 0,
+					"minimum": 0,
+					"maximum": 100,
+					"description": "Warn once when dedicated VRAM use reaches this percentage. 0 turns the alert off.",
+					"scope": "application"
+				}
+			}
+		}
+	},
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true,
+			"description": "GPU Monitor reads no workspace files, and none of its settings can be set by a workspace."
+		},
+		"virtualWorkspaces": true
+	},
+	"scripts": {
+		"vscode:prepublish": "npm run compile",
+		"compile": "tsc -p ./",
+		"watch": "tsc -watch -p ./",
+		"package": "vsce package --allow-missing-repository"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.6",
+		"@types/vscode": "^1.146.0",
+		"@vscode/vsce": "^4.1.1",
+		"typescript": "^7.0.2"
+	}
+}
