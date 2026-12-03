@@ -3,9 +3,12 @@ import { GpuService, Adapter, Snapshot, ProcessRow } from './gpuService';
 import { GpuDashboardPanel } from './panel';
 
 // Processes the dashboard refuses to end: killing these crashes or logs off Windows,
-// and vmwp/vmmem would take every WSL distribution down with them.
-const PROTECTED = new Set(['system', 'idle', 'registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass',
-  'lsaiso', 'svchost', 'dwm', 'fontdrvhost', 'memory compression', 'vmwp', 'vmmem', 'vmcompute', 'secure system']);
+// and vmwp/vmmem/vmmemWSL/wslservice would take every WSL distribution down with them.
+// logonui and consent draw the sign-in and UAC screens, and wudfhost hosts user-mode
+// drivers, some of them for display hardware.
+export const PROTECTED = new Set(['system', 'idle', 'registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass',
+  'lsaiso', 'svchost', 'dwm', 'fontdrvhost', 'memory compression', 'vmwp', 'vmmem', 'vmmemwsl', 'vmcompute', 'wslservice',
+  'secure system', 'logonui', 'consent', 'wudfhost']);
 
 interface Conf {
   statusBar: boolean;
@@ -196,6 +199,22 @@ function findProcess(snap: Snapshot | undefined, pid: number, distro: string | u
   return undefined;
 }
 
+/**
+ * Why the newest snapshot cannot be trusted to name the process that is running under
+ * a PID now, or nothing. A paused monitor keeps showing its last list, and the table
+ * can be minutes old by the time someone clicks End in it.
+ */
+function staleReason(): string | undefined {
+  if (!service || service.mode === 'paused') {
+    return 'monitoring is paused, so the list may be out of date. Resume it and try again';
+  }
+  const snap = service.lastSnapshot;
+  if (!snap || !isNum(snap.ts) || Date.now() - snap.ts > Math.max(15000, service.intervalMs * 3)) {
+    return 'the process list is out of date. Try again in a moment';
+  }
+  return undefined;
+}
+
 async function endProcess(msg: any): Promise<void> {
   const pid = Number(msg?.pid) | 0;
   const distro = typeof msg?.distro === 'string' ? msg.distro : undefined;
@@ -209,6 +228,16 @@ async function endProcess(msg: any): Promise<void> {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: it is part of Windows or WSL.`);
     return;
   }
+  // The extension host and the editor window behind it.
+  if (!distro && (pid === process.pid || pid === process.ppid)) {
+    vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: VS Code itself runs in it.`);
+    return;
+  }
+  const stale = staleReason();
+  if (stale) {
+    vscode.window.showWarningMessage(`GPU Monitor cannot end ${label} now: ${stale}.`);
+    return;
+  }
   const choice = await vscode.window.showWarningMessage(`End ${label}? Unsaved work in it will be lost.`, { modal: true }, 'End process');
   if (choice !== 'End process') {
     return;
@@ -220,8 +249,12 @@ async function endProcess(msg: any): Promise<void> {
     if (!now || now.name !== p.name || now.start !== p.start) {
       throw new Error('it is no longer running');
     }
+    const late = staleReason();
+    if (late) {
+      throw new Error(late);
+    }
     if (distro) {
-      await service!.killWsl(distro, pid);
+      await service!.killWsl(distro, pid, p.start);
     }
     else {
       await service!.kill(pid, p.start);

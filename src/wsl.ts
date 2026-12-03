@@ -19,6 +19,8 @@ export interface WslProcess {
   title: string;
   detail: string | null;
   memMB: number | null;
+  /** Start time from /proc/<pid>/stat, checked again before the process is ended. */
+  start: string | null;
 }
 
 interface Distro {
@@ -33,7 +35,9 @@ const SCRIPT = [
   // must not be able to forge another row.
   '  c=$(tr "\\001-\\037" " " < /proc/$p/comm 2>/dev/null)',
   '  a=$(tr "\\000-\\037" " " < /proc/$p/cmdline 2>/dev/null | cut -c1-240)',
-  '  printf "P\\t%s\\t%s\\t%s\\n" "$p" "$c" "$a"',
+  // Field 22, counted after the name, which can hold spaces and parentheses.
+  '  t=$(sed "s/.*) //" /proc/$p/stat 2>/dev/null | cut -d" " -f20)',
+  '  printf "P\\t%s\\t%s\\t%s\\t%s\\n" "$p" "$t" "$c" "$a"',
   'done',
   's=$(command -v nvidia-smi 2>/dev/null); [ -z "$s" ] && [ -x /usr/lib/wsl/lib/nvidia-smi ] && s=/usr/lib/wsl/lib/nvidia-smi',
   '[ -n "$s" ] && "$s" --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null | sed "s/^/M,/"',
@@ -43,7 +47,16 @@ const SCRIPT = [
 
 // Distribution names are passed to wsl.exe as an argument, so only plain names are used.
 const DISTRO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const ROW = /^P\t(\d{1,10})\t([^\t]{0,64})\t([^\t]*)$/;
+const ROW = /^P\t(\d{1,10})\t(\d{0,20})\t([^\t]{0,64})\t([^\t]*)$/;
+
+// Ends $1 only if it still has the start time $2 that the dashboard listed, so a PID
+// that has been reused inside the distribution is refused. Exit code 3: gone.
+export const KILL_SCRIPT = [
+  't=$(sed "s/.*) //" /proc/"$1"/stat 2>/dev/null | cut -d" " -f20)',
+  '[ -n "$t" ] && [ "$t" = "$2" ] || exit 3',
+  'kill -TERM "$1"',
+  ''
+].join('\n');
 const INTERPRETERS = new Set(['python', 'python3', 'node', 'java', 'ruby', 'perl', 'php', 'bash', 'sh', 'deno', 'bun', 'julia', 'lua']);
 
 function wslExe(): string | null {
@@ -180,10 +193,10 @@ export class WslResolver {
       const m = ROW.exec(line);
       if (m) {
         const n = parseInt(m[1], 10);
-        const comm = m[2].trim();
+        const comm = m[3].trim();
         if (n > 0 && comm) {
-          const l = label(comm, m[3]);
-          procs.set(n, { pid: n, name: l.name, title: l.name, detail: l.detail, memMB: null });
+          const l = label(comm, m[4]);
+          procs.set(n, { pid: n, name: l.name, title: l.name, detail: l.detail, memMB: null, start: m[2] || null });
         }
       }
       else if (/^M,\s*\d{1,10},\s*\d{1,7}\s*$/.test(line)) {
@@ -200,11 +213,17 @@ export class WslResolver {
     return Array.from(procs.values()).sort((a, b) => (b.memMB ?? 0) - (a.memMB ?? 0) || a.pid - b.pid).slice(0, 20);
   }
   /** End a process inside a distribution (the dashboard confirms first). */
-  kill(distro: string, pid: number): Promise<void> {
+  kill(distro: string, pid: number, start: unknown): Promise<void> {
     if (!this.exe || !DISTRO.test(String(distro)) || !(pid > 1)) {
       return Promise.reject(new Error('WSL is not available'));
     }
-    return run(this.exe, ['-d', distro, '-e', 'kill', '-TERM', String(pid | 0)], '', 5000).then(r => {
+    if (!/^\d{1,20}$/.test(String(start ?? ''))) {
+      return Promise.reject(new Error('this process cannot be ended from here'));
+    }
+    return run(this.exe, ['-d', distro, '-e', 'sh', '-s', String(pid | 0), String(start)], KILL_SCRIPT, 5000).then(r => {
+      if (r.code === 3) {
+        throw new Error('it is no longer running');
+      }
       if (r.code !== 0) {
         throw new Error(`kill exited with code ${r.code}`);
       }

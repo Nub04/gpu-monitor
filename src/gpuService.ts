@@ -99,6 +99,23 @@ interface Conf {
 }
 
 /**
+ * Start time of a Linux process (field 22 of /proc/<pid>/stat, in clock ticks since
+ * boot), or null. With the PID it names one process: a reused PID has a later start.
+ */
+export function linuxStart(pid: number, root = '/proc'): string | null {
+  try {
+    // The name in field 2 can hold spaces and parentheses, so fields are counted from
+    // the last ')'.
+    const stat = fs.readFileSync(`${root}/${pid | 0}/stat`, 'utf8');
+    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return /^\d+$/.test(f[19] ?? '') ? f[19] : null;
+  }
+  catch {
+    return null;
+  }
+}
+
+/**
  * Collects GPU snapshots.
  *
  * Windows: a compiled collector (media/gpumon.cs, built once per version with the
@@ -309,30 +326,44 @@ export class GpuService implements vscode.Disposable {
       // one is slow, so it only happens when the interval really changed.
       this.start();
     }
-  }
-  private send(line: string): void {
-    const c = this.child;
-    if (c?.stdin?.writable) {
-      c.stdin.write(line + '\n');
-    }
     else if (this.pollTimer && this.nv.isRunning) {
       // Same interval in the background (throttling turned off): only switch nvidia-smi
       // between loop mode and one-shot calls.
       this.nv.start(this.intervalMs, !this.slow);
     }
   }
-  killWsl(distro: string, pid: number): Promise<void> {
-    return this.wsl.kill(distro, pid);
+  private send(line: string): void {
+    const c = this.child;
+    if (c?.stdin?.writable) {
+      c.stdin.write(line + '\n');
+    }
+  }
+  killWsl(distro: string, pid: number, start: unknown): Promise<void> {
+    return this.wsl.kill(distro, pid, start);
   }
   /**
-   * End a Windows process. The compiled collector does it by handle after checking the
-   * process creation time from the snapshot, so a PID that has been reused since is
-   * refused. The PowerShell fallback has no creation time and ends it by PID.
+   * End a process. The compiled collector does it by handle after checking the process
+   * creation time from the snapshot, so a PID that has been reused since is refused. On
+   * Linux the start time from /proc is compared the same way. The PowerShell fallback
+   * has no creation time and ends it by PID.
+   *
+   * While the compiled collector is not running (paused, or between restarts) nothing
+   * can do that check, so nothing is ended.
    */
   kill(pid: number, start: unknown): Promise<void> {
-    if (this.backend !== 'native' || !this.child?.stdin?.writable) {
+    if (this.backend === 'poll') {
+      if (process.platform !== 'linux' || start === undefined || start === null || linuxStart(pid) !== String(start)) {
+        return Promise.reject(new Error('it is no longer running'));
+      }
       process.kill(pid);
       return Promise.resolve();
+    }
+    if (this.backend === 'legacy') {
+      process.kill(pid);
+      return Promise.resolve();
+    }
+    if (!this.child?.stdin?.writable) {
+      return Promise.reject(new Error('the collector is not running, so the process cannot be checked'));
     }
     if (!/^\d{1,20}$/.test(String(start ?? ''))) {
       return Promise.reject(new Error('this process cannot be ended from here'));
@@ -927,7 +958,7 @@ export class GpuService implements vscode.Disposable {
       }
       catch { /* other user or gone */ }
       const name = path.basename(f[1]);
-      rows.push({ pid, name, title: name, detail, path: f[1], util: null, memMB: parseFloat(f[2]) || 0, sharedMB: 0, gpu: 0 });
+      rows.push({ pid, name, title: name, detail, path: f[1], util: null, memMB: parseFloat(f[2]) || 0, sharedMB: 0, gpu: 0, start: linuxStart(pid) });
     }
     return rows;
   }
