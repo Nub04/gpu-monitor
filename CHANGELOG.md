@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- The publisher is now `Nub04`, matching the GitHub account, instead of `Nub-04`. This changes the extension id to `Nub04.gpu-monitor`, so VS Code treats it as a new extension: install this version, then uninstall the old copy listed under `Nub-04`. Settings are kept, since they are stored under the extension's setting names, not under the id. The compiled collector is rebuilt once on first start, because its cache was stored under the old id.
+
 ## 0.3.6
 
 - The PowerShell collector works again when the Windows `LIB` variable names a folder that does not exist. Windows PowerShell 5.1 turned the resulting compiler warning into an error, so the collector lost its DXGI data: shared memory totals, the adapter matching and the on-battery check, which meant pause-on-battery never worked with this collector.

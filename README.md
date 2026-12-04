@@ -66,7 +66,7 @@ Names of GPUs, processes and WSL distributions come from outside the extension. 
 ## Install
 
 ```
-code --install-extension gpu-monitor-0.3.6.vsix
+code --install-extension gpu-monitor-0.3.7.vsix
 ```
 
 Temperature, power and clocks for Intel and AMD GPUs on Windows are not available without a kernel driver, so those cards show load and memory only.
