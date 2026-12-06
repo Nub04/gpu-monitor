@@ -2,10 +2,18 @@
 	"name": "gpu-monitor",
 	"displayName": "GPU Monitor",
 	"description": "Live GPU monitoring for integrated and discrete GPUs: load, engines, VRAM, temperature, power, clocks and a per-process table with real program names, including programs inside WSL.",
-	"version": "0.3.7",
+	"version": "0.3.8",
 	"publisher": "Nub04",
 	"author": "Nub04",
 	"license": "MIT",
+	"homepage": "https://github.com/Nub04/gpu-monitor#readme",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Nub04/gpu-monitor.git"
+	},
+	"bugs": {
+		"url": "https://github.com/Nub04/gpu-monitor/issues"
+	},
 	"engines": {
 		"vscode": "^1.146.0"
 	},
