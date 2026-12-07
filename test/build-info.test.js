@@ -44,28 +44,38 @@ function nupkg(dir, id, version, { content = `${id} ${version}`, recorded } = {}
   fs.writeFileSync(path.join(folder, `${id}.${version}.nupkg.sha512`), recorded ?? sha512(content));
 }
 
-/** A build folder as the helper job leaves it. */
+const rec = (work) => path.join(path.dirname(work), 'record');
+const at = (work) => ({ work, record: rec(work) });
+
+/**
+ * A build folder as the helper job leaves it. The build log and the packages folder are in
+ * a folder beside it (rec), outside the project folder, where the SDK's default item globs
+ * would reach them.
+ */
 function build({ log = LOG, packages = true } = {}) {
-  const work = tmp();
-  fs.mkdirSync(path.join(work, 'out'));
+  const root = tmp();
+  const work = path.join(root, 'build');
+  fs.mkdirSync(path.join(work, 'out'), { recursive: true });
+  fs.mkdirSync(rec(work));
   fs.writeFileSync(path.join(work, 'out', 'gpumon.exe'), 'MZ helper');
   fs.writeFileSync(path.join(work, 'gpumon.cs'), 'class P {}');
   fs.writeFileSync(path.join(work, 'gpumon.csproj'), '<Project />');
   fs.writeFileSync(path.join(work, 'global.json'), '{ "sdk": { "version": "11.0.100", "rollForward": "disable" } }\r\n');
   fs.writeFileSync(path.join(work, 'NuGet.config'), '<configuration><packageSources><clear />\n<add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />\n</packageSources></configuration>');
   if (log !== null) {
-    fs.writeFileSync(path.join(work, 'build.log'), log);
+    fs.writeFileSync(path.join(rec(work), 'build.log'), log);
   }
   if (packages) {
-    nupkg(path.join(work, 'packages'), 'runtime.win-x64.microsoft.dotnet.ilcompiler', '11.0.0');
-    nupkg(path.join(work, 'packages'), 'microsoft.dotnet.ilcompiler', '11.0.0');
+    nupkg(path.join(rec(work), 'packages'), 'runtime.win-x64.microsoft.dotnet.ilcompiler', '11.0.0');
+    nupkg(path.join(rec(work), 'packages'), 'microsoft.dotnet.ilcompiler', '11.0.0');
   }
   return work;
 }
 
 const ENV = {
   GITHUB_SHA: '0123456789abcdef0123456789abcdef01234567', GITHUB_REF: 'refs/heads/build/0.4.0', GITHUB_EVENT_NAME: 'push',
-  GITHUB_RUN_ID: '123456', GITHUB_RUN_ATTEMPT: '1', ImageOS: 'win25', ImageVersion: '20261130.1', RUNNER_OS: 'Windows', RUNNER_ARCH: 'X64'
+  GITHUB_RUN_ID: '123456', GITHUB_RUN_ATTEMPT: '1', ImageOS: 'win25', ImageVersion: '20261130.1', RUNNER_OS: 'Windows', RUNNER_ARCH: 'X64',
+  BUILDINFO_RUNS_ON: 'windows-latest'
 };
 
 /** Answers dotnet and the linker as the runner would, and keeps what was run. */
@@ -128,7 +138,7 @@ test('every package in the packages folder is listed with its .nupkg.sha512, che
 test('BUILDINFO names the source, the runner, the SDK, the linker and every package, and the helper', () => {
   const work = build();
   const { run, calls } = runner();
-  const r = info.buildInfo({ work, rid: 'win-x64', env: ENV, run, osInfo: 'Test OS 1.0' });
+  const r = info.buildInfo({ work, record: rec(work), rid: 'win-x64', env: ENV, run, osInfo: 'Test OS 1.0' });
   assert.deepStrictEqual(r.problems, []);
   const l = lines(r.text);
   for (const want of [
@@ -139,6 +149,7 @@ test('BUILDINFO names the source, the runner, the SDK, the linker and every pack
     'run: 123456, attempt 1',
     'runner image: win25 20261130.1',
     'runner: Windows X64, Test OS 1.0',
+    'runs-on: windows-latest',
     `gpumon.exe sha256: ${sha256('MZ helper')}`,
     `gpumon.exe size: ${'MZ helper'.length} bytes`,
     `gpumon.cs sha256: ${sha256('class P {}')}`,
@@ -166,7 +177,7 @@ test('BUILDINFO takes the linker from the cached lookup when the log has no link
   fs.mkdirSync(native, { recursive: true });
   fs.writeFileSync(path.join(native, 'findvcvarsall.x64.txt'),
     `VSInstallationPath=C:\\VS\r\nVSInstallationVersion=17.14.36717.8\r\n_FindVCVarsallOutput=${path.win32.dirname(LINKER)}\\#C:\\lib\r\n`);
-  const r = info.buildInfo({ work, rid: 'win-x64', env: ENV, run: runner().run, osInfo: 'Test OS 1.0' });
+  const r = info.buildInfo({ work, record: rec(work), rid: 'win-x64', env: ENV, run: runner().run, osInfo: 'Test OS 1.0' });
   assert.deepStrictEqual(r.problems, []);
   assert.ok(lines(r.text).includes(`linker: ${LINKER}`), r.text);
   assert.ok(lines(r.text).includes('linker found in: the linker lookup cached under obj/'), r.text);
@@ -175,7 +186,7 @@ test('BUILDINFO takes the linker from the cached lookup when the log has no link
 
 test('what BUILDINFO cannot name is a problem, so the job fails rather than ship an unlabelled helper', () => {
   const check = (opts, env, rx, runOpts) => {
-    const r = info.buildInfo({ work: build(opts), rid: 'win-arm64', env, run: runner(runOpts).run, osInfo: 'Test OS 1.0' });
+    const r = info.buildInfo({ ...at(build(opts)), rid: 'win-arm64', env, run: runner(runOpts).run, osInfo: 'Test OS 1.0' });
     assert.match(r.problems.join('\n'), rx, r.text);
   };
   check({}, { ...ENV, GITHUB_SHA: undefined }, /GITHUB_SHA is not set/);
@@ -186,21 +197,22 @@ test('what BUILDINFO cannot name is a problem, so the job fails rather than ship
   check({}, ENV, /the linker's version could not be read from its banner or its file/, { banner: 'nothing' });
   // A linker that prints no banner: its file version, read by PowerShell, is used.
   const quiet = runner({ banner: '', fileVersion: '14.44.35217.0\r\n' });
-  const q = info.buildInfo({ work: build(), rid: 'win-x64', env: ENV, run: quiet.run, osInfo: 'Test OS 1.0' });
+  const q = info.buildInfo({ ...at(build()), rid: 'win-x64', env: ENV, run: quiet.run, osInfo: 'Test OS 1.0' });
   assert.deepStrictEqual(q.problems, []);
   assert.ok(lines(q.text).includes('linker version: 14.44.35217.0 (file version)'), q.text);
   assert.equal(quiet.calls.find(c => c.cmd === 'pwsh').linkerEnv, LINKER, 'the path goes to PowerShell in the environment, not in the command');
   // A runner image that does not say what it is: noted, not a problem.
-  const r = info.buildInfo({ work: build(), rid: 'win-arm64', env: { ...ENV, ImageOS: undefined, ImageVersion: undefined }, run: runner().run, osInfo: 'Test OS 1.0' });
+  const r = info.buildInfo({ ...at(build()), rid: 'win-arm64', env: { ...ENV, ImageOS: undefined, ImageVersion: undefined }, run: runner().run, osInfo: 'Test OS 1.0' });
   assert.deepStrictEqual(r.problems, []);
   assert.ok(lines(r.text).includes('runner image: (not set) (not set)'), r.text);
+  assert.ok(lines(r.text).includes('runs-on: windows-latest'), 'the runner label still says which image it was');
 });
 
 test('main writes BUILDINFO-<rid>.txt in the build folder and adds it to the job summary', () => {
   const work = build();
   const summary = path.join(tmp(), 'summary.md');
   const out = [];
-  const code = info.main([work, 'win-x64'], { env: { ...ENV, GITHUB_STEP_SUMMARY: summary }, run: runner().run, print: (s) => out.push(s), osInfo: 'Test OS 1.0' });
+  const code = info.main([work, 'win-x64', rec(work)], { env: { ...ENV, GITHUB_STEP_SUMMARY: summary }, run: runner().run, print: (s) => out.push(s), osInfo: 'Test OS 1.0' });
   assert.equal(code, 0, out.join('\n'));
   const text = fs.readFileSync(path.join(work, 'BUILDINFO-win-x64.txt'), 'utf8');
   assert.match(text, /^BUILDINFO: gpumon\.exe for win-x64\n/);
@@ -208,9 +220,10 @@ test('main writes BUILDINFO-<rid>.txt in the build folder and adds it to the job
   assert.equal(fs.readFileSync(summary, 'utf8'), `### BUILDINFO-win-x64.txt\n\n\`\`\`\n${text}\`\`\`\n`);
   // Problems: the file is still written, with them at the end, and the exit code is 1.
   const bare = build({ log: 'none' });
-  assert.equal(info.main([bare, 'win-x64'], { env: ENV, run: runner().run, print: () => { }, osInfo: 'Test OS 1.0' }), 1);
+  assert.equal(info.main([bare, 'win-x64', rec(bare)], { env: ENV, run: runner().run, print: () => { }, osInfo: 'Test OS 1.0' }), 1);
   assert.match(fs.readFileSync(path.join(bare, 'BUILDINFO-win-x64.txt'), 'utf8'), /PROBLEMS:\n.*no linker/);
   // Usage.
   assert.equal(info.main([work], { env: ENV, run: runner().run, print: () => { } }), 2);
+  assert.equal(info.main([work, 'win-x64'], { env: ENV, run: runner().run, print: () => { } }), 2, 'the folder with the log and packages is required');
   assert.equal(info.main([work, 'win-x86'], { env: ENV, run: runner().run, print: () => { } }), 2);
 });

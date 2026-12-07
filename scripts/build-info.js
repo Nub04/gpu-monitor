@@ -2,20 +2,22 @@
 'use strict';
 // Records what a helper build used (CI, Windows x64 and Arm, after dotnet publish):
 //
-//   node scripts/build-info.js <build-folder> <rid>
+//   node scripts/build-info.js <build-folder> <rid> <record-folder>
 //
+// The record folder is beside the build folder, outside the project, where the SDK's
+// default item globs cannot reach it. It holds build.log, the publish's detailed MSBuild
+// log, and packages/, the build's NUGET_PACKAGES, empty before the build.
 // It writes BUILDINFO-<rid>.txt in the build folder:
 //   - the commit, ref, event and run (from GitHub Actions)
-//   - the runner image and OS
+//   - the runner image and OS, and the runs-on label (BUILDINFO_RUNS_ON)
 //   - the SHA-256 of gpumon.exe and of the two source files
 //   - global.json and the NuGet sources
 //   - `dotnet --version`, run in the build folder so that its global.json applies
-//   - the linker: the link.exe on the command line in build.log (the publish's detailed
-//     MSBuild log), or else the one in the linker lookup the Native AOT targets cache
+//   - the linker: the link.exe on the command line in build.log, or else the one in the
+//     linker lookup the Native AOT targets cache
 //     under obj/, with its version from its banner, or else its file version
-//   - every NuGet package in packages/ (the build's NUGET_PACKAGES, empty before it), with
-//     its version and the SHA-512 from its .nupkg.sha512, which is checked against the
-//     .nupkg
+//   - every NuGet package in packages/, with its version and the SHA-512 from its
+//     .nupkg.sha512, which is checked against the .nupkg
 // It also prints it and adds it to the job summary when GITHUB_STEP_SUMMARY is set.
 // Anything it cannot name is listed as a problem, and the exit code is 1.
 // Plain Node, no dependencies.
@@ -94,7 +96,7 @@ function nugetPackages(dir) {
   return { packages, problems };
 }
 
-function buildInfo({ work, rid, env = process.env, run = defaultRun, osInfo = `${os.version()} ${os.release()}` }) {
+function buildInfo({ work, rid, record = work, env = process.env, run = defaultRun, osInfo = `${os.version()} ${os.release()}` }) {
   const problems = [];
   const set = (v) => v === undefined || v === '' ? '(not set)' : String(v).replace(/[\r\n]+/g, ' ');
   const file = (name) => path.join(work, name);
@@ -109,7 +111,8 @@ function buildInfo({ work, rid, env = process.env, run = defaultRun, osInfo = `$
     `event: ${set(env.GITHUB_EVENT_NAME)}`,
     `run: ${set(env.GITHUB_RUN_ID)}, attempt ${set(env.GITHUB_RUN_ATTEMPT)}`,
     `runner image: ${set(env.ImageOS)} ${set(env.ImageVersion)}`,
-    `runner: ${set(env.RUNNER_OS)} ${set(env.RUNNER_ARCH)}, ${osInfo}`
+    `runner: ${set(env.RUNNER_OS)} ${set(env.RUNNER_ARCH)}, ${osInfo}`,
+    `runs-on: ${set(env.BUILDINFO_RUNS_ON)}`
   ];
   const exe = path.join('out', 'gpumon.exe');
   if (fs.existsSync(file(exe))) {
@@ -132,7 +135,8 @@ function buildInfo({ work, rid, env = process.env, run = defaultRun, osInfo = `$
   lines.push(`dotnet --version: ${sdk || '(failed)'}`);
 
   const caches = findFiles(file('obj'), /^findvcvarsall\..+\.txt$/i).map(f => linkerFromCache(fs.readFileSync(f, 'utf8'))).filter(Boolean);
-  const fromLog = linkerFromLog(read('build.log'));
+  const log = path.join(record, 'build.log');
+  const fromLog = linkerFromLog(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
   const linker = fromLog ?? caches[0]?.linker;
   const vs = caches.find(c => c.vsVersion);
   if (vs) {
@@ -160,7 +164,7 @@ function buildInfo({ work, rid, env = process.env, run = defaultRun, osInfo = `$
   lines.push(`linker found in: ${fromLog ? 'build.log, on the link step\'s command line' : linker ? 'the linker lookup cached under obj/' : '(nowhere)'}`);
   lines.push(`linker version: ${linkerVersion ?? '(unknown)'}`);
 
-  const nuget = nugetPackages(file('packages'));
+  const nuget = nugetPackages(path.join(record, 'packages'));
   problems.push(...nuget.problems);
   const checked = nuget.packages.filter(p => p.checked).length;
   lines.push(`NuGet packages restored by this build (id, version, SHA-512 from its .nupkg.sha512; ${checked} of ${nuget.packages.length} checked against the .nupkg):`);
@@ -172,12 +176,12 @@ function buildInfo({ work, rid, env = process.env, run = defaultRun, osInfo = `$
 }
 
 function main(argv, { env = process.env, run = defaultRun, print = (l) => process.stdout.write(l + '\n'), osInfo } = {}) {
-  const [work, rid] = argv;
-  if (!work || !RIDS.includes(rid) || argv.length !== 2) {
-    print(`usage: node scripts/build-info.js <build-folder> <rid>  (rid: ${RIDS.join(', ')})`);
+  const [work, rid, record] = argv;
+  if (!work || !RIDS.includes(rid) || !record || argv.length !== 3) {
+    print(`usage: node scripts/build-info.js <build-folder> <rid> <record-folder>  (rid: ${RIDS.join(', ')})`);
     return 2;
   }
-  const r = buildInfo({ work, rid, env, run, ...(osInfo ? { osInfo } : {}) });
+  const r = buildInfo({ work, rid, record, env, run, ...(osInfo ? { osInfo } : {}) });
   const name = `BUILDINFO-${rid}.txt`;
   fs.writeFileSync(path.join(work, name), r.text);
   print(r.text.trimEnd());

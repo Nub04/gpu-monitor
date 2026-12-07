@@ -110,14 +110,17 @@ jobs:
           </configuration>
           '@
           Set-Location $work
-          # An empty packages folder of its own, so that BUILDINFO can list every package
-          # this build restored.
-          $env:NUGET_PACKAGES = Join-Path $work 'packages'
+          # For BUILDINFO, beside the build folder, out of reach of the SDK's default item
+          # globs: an empty packages folder of its own, so that every package this build
+          # restores can be listed, and a detailed log, which has the linker's command line.
+          $record = Join-Path $env:RUNNER_TEMP 'gpumon-record'
+          New-Item -ItemType Directory -Force $record | Out-Null
+          $env:NUGET_PACKAGES = Join-Path $record 'packages'
+          $log = Join-Path $record 'build.log'
           $sdk = dotnet --version
           if ($LASTEXITCODE -ne 0 -or $sdk -ne $env:DOTNET_SDK_VERSION) { throw "dotnet SDK $sdk, expected $env:DOTNET_SDK_VERSION" }
-          # The extension's publish arguments, plus a detailed log for BUILDINFO, which
-          # takes the linker from the link step's command line in it.
-          dotnet publish gpumon.csproj -c Release -r $env:RID -o out --nologo -nodeReuse:false -p:UseSharedCompilation=false -p:PublishAot=true '-flp:LogFile=build.log;Verbosity=detailed'
+          # The extension's publish arguments, plus the log.
+          dotnet publish gpumon.csproj -c Release -r $env:RID -o out --nologo -nodeReuse:false -p:UseSharedCompilation=false -p:PublishAot=true "-flp:LogFile=$log;Verbosity=detailed"
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
           Get-ChildItem out | Format-Table Name, Length
       # BUILDINFO-<rid>.txt: commit, ref, run, runner image, SDK, linker and every NuGet
@@ -126,7 +129,8 @@ jobs:
         shell: pwsh
         env:
           RID: ${{ matrix.rid }}
-        run: node scripts/build-info.js (Join-Path $env:RUNNER_TEMP 'gpumon-build') $env:RID
+          BUILDINFO_RUNS_ON: ${{ matrix.os }}
+        run: node scripts/build-info.js (Join-Path $env:RUNNER_TEMP 'gpumon-build') $env:RID (Join-Path $env:RUNNER_TEMP 'gpumon-record')
       - name: Check gpumon.exe
         shell: pwsh
         env:
