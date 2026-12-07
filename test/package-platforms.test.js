@@ -5,6 +5,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const fs = require('fs');
+const path = require('path');
 
 const pack = require('../scripts/package-platforms');
 
@@ -191,4 +193,9 @@ test('all three packages must carry the same compiled code', () => {
   sets[2].files.delete('extension/out/panel.js');
   sets[0].files.set('extension/out/panel.js', Buffer.from(''));
   assert.match(pack.sameOut(sets).join('\n'), /out\/panel\.js/);
+});
+
+test('npm run package builds the per-platform packages, not one package with both helpers in it', () => {
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  assert.equal(scripts.package, 'node scripts/package-platforms.js dist');
 });

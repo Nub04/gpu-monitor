@@ -106,7 +106,9 @@ npm test          # compiles, then runs the tests with node --test
 npx @vscode/vsce package --no-dependencies
 ```
 
-A build from source carries no bundled helper. `src/helperHashes.ts` is empty in git, so on Windows such a build builds the helper on your machine, as before 0.4.0. A release build puts each helper at `bin/<rid>/gpumon.exe` and runs `node scripts/write-helper-hashes.js --require win-x64,win-arm64 .` before it compiles, which records their SHA-256 in `src/helperHashes.ts`. With `--require`, the script stops and writes nothing if one of the named helpers is missing.
+A build from source carries no bundled helper. `src/helperHashes.ts` is empty in git, so on Windows such a build builds the helper on your machine, as before 0.4.0. Run the `vsce package` line above only with no `bin/` folder, since it packs whatever is in `bin/`.
+
+A release build puts each helper at `bin/<rid>/gpumon.exe` and runs `node scripts/write-helper-hashes.js --require win-x64,win-arm64 .` before it compiles, which records their SHA-256 in `src/helperHashes.ts`. With `--require`, the script stops and writes nothing if one of the named helpers is missing. Then `npm run package` (`node scripts/package-platforms.js dist`) builds the three packages into `dist/`, each with only the helper for its platform, and stops if a helper is missing or its SHA-256 is not the one compiled in.
 
 The release packages are built by GitHub Actions (`.github/workflows/ci.yml`), which publishes nothing and creates no release:
 
