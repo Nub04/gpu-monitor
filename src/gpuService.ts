@@ -119,6 +119,14 @@ export function oneLine(s: unknown): string {
   return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 
+/**
+ * The codes Node reports when Windows refuses to start a program, as libuv maps the
+ * Windows errors: UNKNOWN (among others, an Application Control policy block, error
+ * 4551, and an AppLocker block, error 1260), EPERM (access denied) and EACCES
+ * (elevation required, or the file cannot be opened).
+ */
+const REFUSED = new Set(['UNKNOWN', 'EPERM', 'EACCES']);
+
 /** The files the on-machine build compiles, from media/. */
 const BUILD_SOURCES = ['gpumon.cs', 'gpumon.csproj'];
 
@@ -213,6 +221,13 @@ export class GpuService implements vscode.Disposable {
    * restarted by hand, so a helper that does not work cannot cause a restart loop.
    */
   private bundledFailed: string | undefined;
+  /**
+   * Set when Windows refused to start the bundled helper, until the next collector
+   * starts: then the log says why Windows does that and which collector runs instead.
+   */
+  private refusedCode: string | undefined;
+  /** Whether that has been said in this session. restart() leaves it set, so it is said once. */
+  private refusalExplained = false;
   /** The pinned SHA-256 of each bundled helper. A field, so that tests can pin their own. */
   private hashes: Readonly<Record<string, string>> = HELPER_SHA256;
   /**
@@ -870,6 +885,11 @@ export class GpuService implements vscode.Disposable {
    * Either way the next collector is tried, through ended().
    */
   private launch(file: string, args: string[], options: cp.SpawnOptions, epoch: number, what: string, firstMs: number): void {
+    if (this.refusedCode && what !== 'bundled helper') {
+      this.log(`Windows refused to start the bundled helper (${this.refusedCode}). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`);
+      this.refusedCode = undefined;
+      this.refusalExplained = true;
+    }
     let child: cp.ChildProcess;
     try {
       child = cp.spawn(file, args, options);
@@ -1038,7 +1058,8 @@ export class GpuService implements vscode.Disposable {
     const code = end.code ?? '?';
     const ms = end.ms ?? 0;
     const span = ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`;
-    const how = end.why === 'refused' ? `could not be started (${code})`
+    const refused = bundled && end.why === 'refused' && REFUSED.has(String(code));
+    const how = end.why === 'refused' ? `could not be started (${code})${refused ? ': Windows refused to start it' : ''}`
       : end.why === 'silent' ? `sent no snapshot within ${span} and was ended`
         : end.why === 'stalled' ? `sent no counter reading within ${span} and was ended`
           : bundled && !working ? `exited before its first counter reading (code ${code})`
@@ -1050,6 +1071,9 @@ export class GpuService implements vscode.Disposable {
       this.failures = 0;
       this.earlyEnds = 0;
       this.log(`bundled helper ${how}; it is not tried again until the collector is restarted`);
+      if (refused && !this.refusalExplained) {
+        this.refusedCode = String(code);
+      }
       restart(0);
       return;
     }

@@ -139,7 +139,7 @@ function make(bundled, { pinned, built = RUNS, mode = 0o755 } = {}) {
   svc.onSnapshot(s => snaps.push(s));
   const log = () => mod.vscode.log;
   const count = (re) => log().filter(l => re.test(l)).length;
-  return { svc, p, snaps, log, count, builds: () => builds, builtExe };
+  return { svc, p, snaps, log, count, builds: () => builds, builtExe, messages: () => mod.vscode.messages };
 }
 
 async function until(fn, ms = 3000) {
@@ -955,4 +955,125 @@ test('a restart by hand tries the bundled helper again', () => {
   svc.restart();
   assert.equal(svc.bundledFailed, undefined);
   svc.dispose();
+});
+
+// ---------------------------------------------------------------- refused by Windows
+
+const PS_EXE = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+const EXPLAINED = /Smart App Control/;
+
+/**
+ * Answer cp.spawn for these files: 'UNKNOWN' or 'EPERM' make it throw, as Node does for
+ * those codes; 'EACCES' gives a child with no PID that reports the error on the next
+ * tick, as Node does for that code; 'runs' gives a stand-in process that sends two
+ * snapshots. Windows gives UNKNOWN for a program that Smart App Control or another
+ * application control policy blocks (seen in Windows Sandbox), EPERM for access denied.
+ */
+function spawnAs(answers) {
+  const cp = require('child_process');
+  const real = cp.spawn;
+  cp.spawn = function (cmd, ...rest) {
+    const a = answers[cmd];
+    if (a === 'runs') {
+      const child = fakeChild();
+      setImmediate(() => child.stdout.write(DXGI + PDH));
+      return child;
+    }
+    if (a === 'EACCES') {
+      const { EventEmitter } = require('events');
+      const child = new EventEmitter();
+      child.kill = () => { };
+      process.nextTick(() => child.emit('error', Object.assign(new Error(`spawn ${cmd} EACCES`), { code: 'EACCES', syscall: `spawn ${cmd}` })));
+      return child;
+    }
+    if (a) {
+      throw Object.assign(new Error(`spawn ${a}`), { code: a, syscall: 'spawn' });
+    }
+    return real.call(this, cmd, ...rest);
+  };
+  return () => { cp.spawn = real; };
+}
+
+/** make(), with no .NET SDK, so PowerShell (a stand-in) follows the bundled helper. */
+function refusedSetup() {
+  const t = make(RUNS);
+  t.svc.ensureCollector = async () => { throw new Error('the .NET SDK was not found'); };
+  t.svc.powershellPath = () => PS_EXE;
+  // Off Windows, restart() would start the poll loop and keep the PowerShell backend;
+  // this is what it does on Windows.
+  t.svc.start = () => {
+    t.svc.stop();
+    t.svc.backend = 'native';
+    return t.svc.startWindows(t.svc.epoch);
+  };
+  return t;
+}
+
+for (const code of ['UNKNOWN', 'EPERM', 'EACCES']) {
+  test(`a bundled helper that Windows refuses to start (${code}): the log says why, once, and which collector runs instead`, async () => {
+    const t = refusedSetup();
+    const undo = spawnAs({ [t.p.exe]: code, [PS_EXE]: 'runs' });
+    try {
+      await t.svc.startWindows(t.svc.epoch);
+      assert.ok(await until(() => t.count(/PowerShell collector started/) === 1), t.log().join('\n'));
+      const said = t.log().filter(l => EXPLAINED.test(l));
+      assert.equal(said.length, 1, t.log().join('\n'));
+      assert.match(t.log().join('\n'), new RegExp(`bundled helper could not be started \\(${code}\\): Windows refused to start it`));
+      assert.match(said[0], /Windows refused to start the bundled helper/);
+      assert.match(said[0], /Smart App Control or another application control policy/);
+      assert.match(said[0], /programs that are not signed/);
+      assert.match(said[0], /the helper in this package is not signed/);
+      assert.match(said[0], /The PowerShell collector runs instead/);
+      assert.doesNotMatch(said[0], /turn (it|Smart App Control) off/i);
+      // Before the next collector starts, so the log reads in order.
+      assert.ok(t.log().indexOf(said[0]) < t.log().findIndex(l => /PowerShell collector started/.test(l)));
+      // A restart by hand tries the helper again; it is refused again, and the
+      // explanation is not repeated.
+      t.svc.restart();
+      assert.ok(await until(() => t.count(/PowerShell collector started/) === 2), t.log().join('\n'));
+      assert.equal(t.count(/could not be started/), 2, t.log().join('\n'));
+      assert.equal(t.count(EXPLAINED), 1, t.log().join('\n'));
+    }
+    finally {
+      undo();
+    }
+    t.svc.showLog();
+    assert.match(t.log().at(-1), new RegExp(`bundled helper not used: it could not be started \\(${code}\\): Windows refused to start it`));
+    assert.equal(t.svc.failures, 0);
+    // No toast, no prompt.
+    assert.deepStrictEqual(t.messages(), []);
+    t.svc.dispose();
+  });
+}
+
+test('a refused bundled helper followed by the helper built on this machine names that one', async () => {
+  const t = make(RUNS);
+  const undo = spawnAs({ [t.p.exe]: 'UNKNOWN', [t.builtExe]: 'runs' });
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  const said = t.log().filter(l => EXPLAINED.test(l));
+  assert.equal(said.length, 1, t.log().join('\n'));
+  assert.match(said[0], /The helper built on this machine runs instead/);
+  t.svc.dispose();
+});
+
+test('a bundled helper that fails to start for another reason is not put down to Smart App Control', async () => {
+  const t = refusedSetup();
+  const undo = spawnAs({ [t.p.exe]: 'ENOMEM', [PS_EXE]: 'runs' });
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(/PowerShell collector started/) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.count(/bundled helper could not be started \(ENOMEM\); it is not tried again/), 1, t.log().join('\n'));
+  assert.equal(t.count(/refused/), 0);
+  assert.equal(t.count(EXPLAINED), 0);
+  t.svc.dispose();
 });
