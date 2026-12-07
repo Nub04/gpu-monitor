@@ -615,8 +615,13 @@ export class GpuService implements vscode.Disposable {
       for (const f of BUILD_SOURCES) {
         await fs.promises.copyFile(path.join(media, f), path.join(work, f));
       }
-      // MSBuild, NuGet and the SDK resolver all pick up settings from files in parent
-      // folders. Files of our own here end that search inside the build folder.
+      // MSBuild and the SDK resolver look for these files from the project folder upward
+      // and use the first one found, so files of our own here end that search inside the
+      // build folder. NuGet is different: it merges every NuGet.config from here up to
+      // the drive root with the user's and the machine-wide ones. The NuGet.config
+      // written below clears the package sources and fallback folders and sets the
+      // packages folder; other settings from those files still apply. MSBuild also still
+      // imports the per-user ImportBefore and ImportAfter folders.
       await fs.promises.writeFile(path.join(work, 'Directory.Build.props'), '<Project />\n');
       await fs.promises.writeFile(path.join(work, 'Directory.Build.targets'), '<Project />\n');
       await fs.promises.writeFile(path.join(work, 'Directory.Packages.props'), '<Project />\n');
