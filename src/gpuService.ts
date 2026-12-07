@@ -110,6 +110,9 @@ export function oneLine(s: unknown): string {
   return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 
+/** The files the on-machine build compiles, from media/. */
+const BUILD_SOURCES = ['gpumon.cs', 'gpumon.csproj'];
+
 /**
  * The only environment variables the on-machine build takes from the extension's own,
  * in capitals since Windows compares them without case. ProgramFiles,
@@ -200,6 +203,8 @@ export class GpuService implements vscode.Disposable {
    * collector sends it after looking up its counter paths, which can take much longer.
    */
   private firstSnapshotMs = { helper: 30000, powershell: 120000 };
+  /** Whether old builds have been removed in this window, which is done once. */
+  private tidied = false;
   private polling = false;
   private pollAgain = false;
   private readonly kills = new Map<number, (err?: string) => void>();
@@ -554,14 +559,7 @@ export class GpuService implements vscode.Disposable {
       throw new Error('the .NET SDK was not found');
     }
     const media = this.context.asAbsolutePath('media');
-    const sources = ['gpumon.cs', 'gpumon.csproj'];
-    const h = crypto.createHash('sha256');
-    for (const f of sources) {
-      h.update(await fs.promises.readFile(path.join(media, f)));
-    }
-    // A new SDK means a new runtime to build for, so it gets a build of its own.
-    const sdks = (await fs.promises.readdir(path.join(path.dirname(dotnet), 'sdk')).catch(() => [] as string[])).sort().join(',');
-    const tag = h.update(`${sdks}|${this.rid()}|${this.conf.aot}`).digest('hex').slice(0, 16);
+    const tag = await this.buildTag(dotnet);
     const dir = this.context.globalStorageUri.fsPath;
     await fs.promises.mkdir(dir, { recursive: true });
     const home = path.join(dir, `collector-${tag}`);
@@ -614,7 +612,7 @@ export class GpuService implements vscode.Disposable {
       }
       const started = Date.now();
       await fs.promises.mkdir(work);
-      for (const f of sources) {
+      for (const f of BUILD_SOURCES) {
         await fs.promises.copyFile(path.join(media, f), path.join(work, f));
       }
       // MSBuild, NuGet and the SDK resolver all pick up settings from files in parent
@@ -686,6 +684,35 @@ export class GpuService implements vscode.Disposable {
     }
   }
   /**
+   * The name of the build for this collector source, SDK, CPU and Native AOT setting.
+   * A new SDK means a new runtime to build for, so it gets a build of its own.
+   */
+  private async buildTag(dotnet: string): Promise<string> {
+    const media = this.context.asAbsolutePath('media');
+    const h = crypto.createHash('sha256');
+    for (const f of BUILD_SOURCES) {
+      h.update(await fs.promises.readFile(path.join(media, f)));
+    }
+    const sdks = (await fs.promises.readdir(path.join(path.dirname(dotnet), 'sdk')).catch(() => [] as string[])).sort().join(',');
+    return h.update(`${sdks}|${this.rid()}|${this.conf.aot}`).digest('hex').slice(0, 16);
+  }
+  /**
+   * Called once the bundled helper has given a counter reading. Builds made on this
+   * machine for earlier versions are no longer needed, and buildCollector(), which
+   * removes them otherwise, is not run while the bundled helper works. A build for this
+   * version is kept if there is one, since it is the fallback.
+   */
+  private async tidyBuilds(): Promise<void> {
+    const dotnet = this.dotnetPath();
+    const tag = dotnet ? await this.buildTag(dotnet).catch(() => undefined) : undefined;
+    await this.tidy(this.context.globalStorageUri.fsPath, tag && `collector-${tag}`);
+    for (const k of this.context.globalState.keys?.() ?? []) {
+      if (k.startsWith('gpumon.') && k !== `gpumon.${tag}`) {
+        await this.context.globalState.update(k, undefined);
+      }
+    }
+  }
+  /**
    * NuGet settings for the build. Packages are unpacked into a folder inside the work
    * folder, not into the global packages folder that every other build of this user
    * shares, and no fallback package folder is used.
@@ -700,10 +727,11 @@ export class GpuService implements vscode.Disposable {
       + '  <disabledPackageSources>\n    <clear />\n  </disabledPackageSources>\n</configuration>\n';
   }
   /**
-   * Remove everything from global storage except the current collector folder: builds
-   * for earlier versions, and build folders left by a window that was closed mid-build.
+   * Remove everything from global storage except the current collector folder (keep,
+   * if any): builds for earlier versions, and build folders left by a window that was
+   * closed mid-build.
    */
-  private async tidy(dir: string, keep: string): Promise<void> {
+  private async tidy(dir: string, keep: string | undefined): Promise<void> {
     for (const f of await fs.promises.readdir(dir).catch(() => [] as string[])) {
       if (f === keep || f === 'build.lock') {
         continue;
@@ -897,6 +925,10 @@ export class GpuService implements vscode.Disposable {
         // restarted for good instead of giving way to the next one.
         working = true;
         this.failures = 0;
+        if (bundled && !this.tidied) {
+          this.tidied = true;
+          this.tidyBuilds().catch(e => this.log(`old builds could not be removed: ${e?.message ?? e}`));
+        }
       }
       this.handle(this.normalize(obj));
     });

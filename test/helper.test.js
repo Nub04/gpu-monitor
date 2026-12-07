@@ -496,6 +496,92 @@ test('order: nothing is started when the collector was stopped during the check'
   t.svc.dispose();
 });
 
+// ---------------------------------------------------------------- old builds
+
+// Sends the counter-free first snapshot, then waits: it never reaches a counter reading.
+const DXGI_THEN_WAITS = '#!/bin/sh\nprintf \'%s\\n\' \'{"ts":1,"platform":"win32","adapters":[],"processes":[],"source":"dxgi"}\'\nexec cat > /dev/null\n';
+
+/**
+ * A service as make() gives, whose global storage holds a helper built by
+ * buildCollector() for this version (with the build tool replaced, as in
+ * build.test.js), a build left by an earlier version, a build in progress and the lock.
+ * With sdk false there is no .NET SDK.
+ */
+async function withBuilds(bundled, { sdk = true } = {}) {
+  const t = make(bundled);
+  fs.mkdirSync(path.join(t.p.root, 'media'));
+  fs.writeFileSync(path.join(t.p.root, 'media', 'gpumon.cs'), '// helper source');
+  fs.writeFileSync(path.join(t.p.root, 'media', 'gpumon.csproj'), '<Project />');
+  const pf = tmp();
+  fs.mkdirSync(path.join(pf, 'dotnet', 'sdk', '9.0.100'), { recursive: true });
+  fs.writeFileSync(path.join(pf, 'dotnet', 'dotnet.exe'), '');
+  t.svc.dotnetPath = () => path.join(pf, 'dotnet', 'dotnet.exe');
+  const cp = require('child_process');
+  const real = cp.execFile;
+  cp.execFile = (cmd, args, opts, cb) => {
+    const out = args[args.indexOf('-o') + 1];
+    fs.mkdirSync(out, { recursive: true });
+    fs.writeFileSync(path.join(out, 'gpumon.exe'), 'built');
+    setImmediate(cb, null, '', '');
+  };
+  let current;
+  try {
+    current = path.dirname(await t.svc.buildCollector());
+  }
+  finally {
+    cp.execFile = real;
+  }
+  if (!sdk) {
+    t.svc.dotnetPath = () => null;
+  }
+  const storage = path.dirname(current);
+  const old = path.join(storage, 'collector-0123456789abcdef');
+  fs.mkdirSync(old);
+  fs.writeFileSync(path.join(old, 'gpumon.exe'), 'old');
+  await t.svc.context.globalState.update('gpumon.0123456789abcdef', { 'gpumon.exe': 'x' });
+  const work = path.join(storage, `work-${process.pid}-1`);
+  fs.mkdirSync(work);
+  fs.mkdirSync(path.join(storage, 'build.lock'));
+  const key = `gpumon.${path.basename(current).slice('collector-'.length)}`;
+  assert.ok(t.svc.context.globalState.get(key), 'buildCollector recorded its build');
+  return { ...t, storage, current, old, work, key };
+}
+
+test('old builds: once the bundled helper gives a counter reading, builds of earlier versions are removed', { skip: !linux }, async () => {
+  const t = await withBuilds(RUNS);
+  t.log().length = 0;
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.snaps.length >= 2), t.log().join('\n'));
+  assert.ok(await until(() => !fs.existsSync(t.old)), 'the old build is removed');
+  assert.equal(t.svc.context.globalState.get('gpumon.0123456789abcdef'), undefined, 'and its record');
+  // The build for this version stays, as the fallback, and so do a build in progress
+  // and its lock.
+  assert.ok(fs.existsSync(path.join(t.current, 'gpumon.exe')));
+  assert.ok(t.svc.context.globalState.get(t.key));
+  assert.ok(fs.existsSync(t.work));
+  assert.ok(fs.existsSync(path.join(t.storage, 'build.lock')));
+  assert.equal(t.count(BUNDLED_STARTED), 1);
+  t.svc.dispose();
+});
+
+test('old builds: without a .NET SDK there is no build for this version, so every build is removed', { skip: !linux }, async () => {
+  const t = await withBuilds(RUNS, { sdk: false });
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => !fs.existsSync(t.old) && !fs.existsSync(t.current)), fs.readdirSync(t.storage).join(', '));
+  assert.ok(fs.existsSync(t.work));
+  t.svc.dispose();
+});
+
+test('old builds: nothing is removed before the bundled helper gives a counter reading', { skip: !linux }, async () => {
+  const t = await withBuilds(DXGI_THEN_WAITS);
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.snaps.length >= 1), t.log().join('\n'));
+  await sleep(400);
+  assert.ok(fs.existsSync(t.old), 'the old build is still there');
+  assert.ok(t.svc.context.globalState.get('gpumon.0123456789abcdef'));
+  t.svc.dispose();
+});
+
 test('a service checks against the hash table compiled into the extension', () => {
   const mod = service();
   const svc = new mod.GpuService(stub.context(tmp()));
