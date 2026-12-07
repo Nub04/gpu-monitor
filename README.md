@@ -38,7 +38,7 @@ Commands: Show Dashboard, Pause/Resume, Restart Collector and Show Log.
 
 On Windows a small helper program, `gpumon.exe`, built from `media/gpumon.cs`, collects the readings. The extension uses the first of these that works:
 
-1. The helper that comes with the extension, in `bin/win-x64` or `bin/win-arm64`. It is a Native AOT program: one native file of about 1.1 MB that needs no .NET runtime. Nothing has to be installed for it, on x64 or on Arm.
+1. The helper that comes with the extension, in `bin/win-x64` or `bin/win-arm64`. Each Windows package carries the one for its CPU only (see Install). It is a Native AOT program: one native file of about 1.1 MB that needs no .NET runtime. Nothing has to be installed for it, on x64 or on Arm.
 2. A helper built on your machine with the installed .NET SDK, as in earlier versions. This happens when the bundled helper is missing, fails its check (see Security notes), or cannot start or work (see below). The build runs once per version and stores the result in the extension's global storage folder. It builds a Native AOT program first, which downloads Microsoft's ILCompiler package from nuget.org the first time and needs the Visual Studio C++ build tools. If that fails, or with `gpuMonitor.collector.nativeAot` turned off, a normal .NET program is built instead, with no download. The first build can take a minute or two, and the status bar shows "building collector" while it runs. Builds left in that folder by earlier versions are removed before the helper built on your machine starts, or once the bundled helper has given its first counter reading. A build for the current version is kept.
 3. The PowerShell collector, `media/gpu-collector.ps1`, when no helper can be built or started. It samples in whole seconds, has no process descriptions and reads `nvidia-smi` on every sample.
 
@@ -82,9 +82,19 @@ Names of GPUs, processes and WSL distributions come from outside the extension. 
 
 ## Install
 
+Each release has three packages. Install the one for your system:
+
+| System | Package |
+|---|---|
+| Windows x64 | `gpu-monitor-win32-x64-0.4.0.vsix` |
+| Windows on Arm | `gpu-monitor-win32-arm64-0.4.0.vsix` |
+| macOS and Linux | `gpu-monitor-0.4.0.vsix` |
+
 ```
-code --install-extension gpu-monitor-0.4.0.vsix
+code --install-extension gpu-monitor-win32-x64-0.4.0.vsix
 ```
+
+The two Windows packages carry the helper for their CPU. The macOS and Linux package carries no helper, since those systems do not use one. Installed on Windows, it works without the bundled helper: the helper is built on your machine, or the PowerShell collector is used. The SHA-256 of each package is listed with the release.
 
 Temperature, power and clocks for Intel and AMD GPUs on Windows are not available without a kernel driver, so those cards show load and memory only.
 
@@ -97,5 +107,12 @@ npx @vscode/vsce package --no-dependencies
 ```
 
 A build from source carries no bundled helper. `src/helperHashes.ts` is empty in git, so on Windows such a build builds the helper on your machine, as before 0.4.0. A release build puts each helper at `bin/<rid>/gpumon.exe` and runs `node scripts/write-helper-hashes.js --require win-x64,win-arm64 .` before it compiles, which records their SHA-256 in `src/helperHashes.ts`. With `--require`, the script stops and writes nothing if one of the named helpers is missing.
+
+The release packages are built by GitHub Actions (`.github/workflows/ci.yml`), which publishes nothing and creates no release:
+
+- The tests run on Linux, Windows x64, Windows on Arm and macOS.
+- `gpumon.exe` is built from `media/gpumon.cs` as Native AOT with the .NET SDK 11.0.100 and the same publish settings as the build on your machine: on a Windows x64 runner for `win-x64` and on a Windows Arm runner for `win-arm64`. Each runner then checks its own build with `node scripts/smoke-helper.js`: the folder holds `gpumon.exe` only, the program is built for that CPU, it sends two snapshots within 15 s, and it exits with code 0 within 2 s of its input closing. The SHA-256 goes into the job summary.
+- The packaging job puts both helpers in `bin/`, records their SHA-256 with `write-helper-hashes.js`, compiles, and runs `node scripts/package-platforms.js`. That builds the three packages from the same compiled code, reads each one back to check what it holds and that its helper has the hash compiled into it, and writes `SHA256SUMS`.
+- Each package is then installed into VS Code on its own platform by `node test/smoke/run.js`. It checks that the extension activates with no error, and on Windows that the bundled helper started and sent a counter reading. The same command runs locally with a package or a folder of packages; it downloads VS Code into `.vscode-test/`, and on Linux it needs a display.
 
 `npm run bench -- out focused 30` measures what the extension costs on Linux or WSL: processes started per minute, CPU of the extension and of the processes it starts, and memory. The other scenarios are `background`, `dashboard` and `hidden-dashboard`.
