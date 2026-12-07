@@ -199,8 +199,10 @@ export class GpuService implements vscode.Disposable {
   private hashes: Readonly<Record<string, string>> = HELPER_SHA256;
   /**
    * How long a collector may take to send its first snapshot before it is ended and
-   * counted as a failed start. Both helpers send it in under a second. The PowerShell
-   * collector sends it after looking up its counter paths, which can take much longer.
+   * counted as a failed start. Both helpers send it within about a second. The
+   * PowerShell collector took 1.5 to 3.7 s in the readme's measurements and gets more
+   * room: before its first snapshot it starts Windows PowerShell, reads DXGI and runs
+   * nvidia-smi.
    */
   private firstSnapshotMs = { helper: 30000, powershell: 120000 };
   /** Whether old builds have been removed in this window, which is done once. */
