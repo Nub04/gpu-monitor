@@ -1,4 +1,5 @@
 import vscode = require('vscode');
+import path = require('path');
 import { GpuService, Adapter, Snapshot, ProcessRow } from './gpuService';
 import { GpuDashboardPanel } from './panel';
 
@@ -232,7 +233,7 @@ async function endProcess(msg: any): Promise<void> {
     return;
   }
   const label = `${plain(p.title || p.name)} (PID ${pid}${distro ? ` in ${plain(distro)}` : ''})`;
-  if (!distro && isProtected(p.name)) {
+  if (!distro && isProtected(p.name, p.path)) {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: it is part of Windows or WSL.`);
     return;
   }
@@ -274,9 +275,49 @@ async function endProcess(msg: any): Promise<void> {
   }
 }
 
-/** PROTECTED lookup that ignores case, surrounding spaces and an .exe suffix. */
-export function isProtected(name: unknown): boolean {
-  return PROTECTED.has(String(name ?? '').trim().toLowerCase().replace(/\.exe$/, ''));
+/**
+ * Whether the dashboard refuses to end a process. The name is looked up in PROTECTED
+ * ignoring case, surrounding spaces and an .exe suffix. Any program can take one of
+ * these names, so a name on the list counts only for the system's own copy: a program
+ * file directly in System32 or SysWOW64, or WSL's service in its folder under Program
+ * Files. A process without a known Windows path stays protected: the pseudo processes
+ * (System, Registry, vmmem) have none, and the collector reports none for a process it
+ * cannot open, which it could not end either.
+ */
+export function isProtected(name: unknown, file?: unknown): boolean {
+  if (!PROTECTED.has(String(name ?? '').trim().toLowerCase().replace(/\.exe$/, ''))) {
+    return false;
+  }
+  const full = windowsPath(file);
+  if (!full) {
+    return true;
+  }
+  return systemFolders().includes(path.win32.dirname(full).toLowerCase());
+}
+
+/** An absolute Windows path (drive letter or UNC), normalised, or nothing. */
+function windowsPath(file: unknown): string | undefined {
+  if (typeof file !== 'string') {
+    return undefined;
+  }
+  let p = file.trim();
+  if (/^\\\\\?\\UNC\\/i.test(p)) {
+    p = '\\\\' + p.slice(8);
+  }
+  else if (/^\\\\\?\\[A-Za-z]:\\/.test(p)) {
+    p = p.slice(4);
+  }
+  if (!/^[A-Za-z]:[\\/]/.test(p) && !/^\\\\[^\\?.]/.test(p)) {
+    return undefined;
+  }
+  return path.win32.normalize(p);
+}
+
+/** The folders protected programs run from, in lower case. Only administrators can write to them. */
+function systemFolders(): string[] {
+  const root = path.win32.normalize(process.env.SystemRoot || process.env.windir || 'C:\\Windows').replace(/\\+$/, '');
+  const programs = path.win32.normalize(process.env.ProgramW6432 || process.env.ProgramFiles || 'C:\\Program Files').replace(/\\+$/, '');
+  return [`${root}\\System32`, `${root}\\SysWOW64`, `${programs}\\WSL`].map(d => d.toLowerCase());
 }
 
 export function activate(context: vscode.ExtensionContext): void {
