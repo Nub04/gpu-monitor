@@ -2,8 +2,10 @@
 # Stand-in for nvidia-smi in tests. Every start is logged to $FAKE_SMI_LOG.
 # --query-compute-apps prints $FAKE_SMI_APPS; -lms <ms> prints a row every interval
 # until it is stopped; anything else prints one row.
-# FAKE_SMI_FAIL=1: every GPU query fails. FAKE_SMI_STAMP=1: the power field carries the
-# time the row was printed, in epoch milliseconds, so a test can tell how old it is.
+# FAKE_SMI_FAIL=1: every GPU query fails. FAKE_SMI_STAMP=<file>: rows are numbered 1, 2,
+# 3... across calls, counted in that file, and the power field carries the number. The
+# file is written before the row is printed, so a test can tell readings apart and see
+# when each was taken without comparing clocks.
 # FAKE_SMI_REJECT=<field>: a query naming that field fails, as a driver that does not
 # know it. FAKE_SMI_HANG=1: loop mode prints one row and then nothing, without exiting.
 # FAKE_SMI_DELAY=<s>: loop mode waits that long before its first row, as a slow NVML
@@ -19,7 +21,12 @@ case "$*" in
 esac
 emit() {
   p='12.50'
-  [ -n "$FAKE_SMI_STAMP" ] && p=$(date +%s%3N)
+  if [ -n "$FAKE_SMI_STAMP" ]; then
+    n=0
+    [ -s "$FAKE_SMI_STAMP" ] && read -r n < "$FAKE_SMI_STAMP"
+    p=$((n + 1))
+    echo "$p" > "$FAKE_SMI_STAMP"
+  fi
   echo "0, NVIDIA GeForce Test GPU, 7, 3, 512, 8192, 45, $p, 80.00, 1500, 7000, 30, P2, 0x0000000000000004, 0, 0, 2100, 4, 8, 999.99"
 }
 ms=''

@@ -3,13 +3,15 @@
 // the fake nvidia-smi; nothing here ends a process.
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { performance } = require('perf_hooks');
 const { service, fakeSmi, sleep } = require('./support/load');
 const stub = require('./support/vscode');
 
 // The Linux poll backend: nvidia-smi in loop mode drives the samples. macOS reads ioreg
-// and Windows runs a collector, so this backend runs only on Linux. The fake nvidia-smi's
-// time stamps also need GNU date.
+// and Windows runs a collector, so this backend runs only on Linux.
 const ONLY_LINUX = process.platform !== 'linux' && 'tests the Linux poll backend, which runs only on Linux';
 const linux = !ONLY_LINUX;
 const smi = linux ? fakeSmi() : undefined;
@@ -63,36 +65,102 @@ async function withEnv(vars, fn) {
   }
 }
 
-// The fake writes the time it printed a row into the power field.
-const age = (s) => s.ts - s.adapters[0].powerW;
+/**
+ * Readings numbered by the fake nvidia-smi. It counts the rows it prints in a file, across
+ * calls, and puts each row's number in the power field. It writes the number before it
+ * prints the row. The test notes when each number first appears in the file, on Node's
+ * monotonic clock, so the age of a published reading needs neither the wall clock nor a
+ * second clock.
+ */
+function numbered() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-seq-'));
+  const file = path.join(dir, 'count');
+  const firstSeen = new Map();
+  let top = 0;
+  const look = () => {
+    let n = NaN;
+    try {
+      n = parseInt(fs.readFileSync(file, 'utf8'), 10);
+    }
+    catch { /* not written yet */ }
+    // A number passed over between two looks counts from this look. That only makes its
+    // age look smaller, so the bound below can fail only for a reading that is really old.
+    for (let i = top + 1; i <= n; i++) {
+      firstSeen.set(i, performance.now());
+    }
+    top = Math.max(top, n || 0);
+  };
+  const timer = setInterval(look, 5);
+  const got = [];
+  return {
+    file,
+    got,
+    /** Notes the number of a snapshot's NVIDIA reading and how long ago it first appeared. */
+    note(s) {
+      const nv = s.adapters.find(a => a.nvidia);
+      if (!nv) {
+        return;
+      }
+      look();
+      const at = firstSeen.get(nv.powerW);
+      got.push({ seq: nv.powerW, age: at === undefined ? NaN : performance.now() - at });
+    },
+    done() {
+      clearInterval(timer);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+/** Each snapshot carries a reading that no earlier snapshot carried, and none repeats. */
+function eachNew(got) {
+  const seqs = got.map(g => g.seq);
+  assert.ok(seqs.every((n, i) => Number.isInteger(n) && n > 0 && (i === 0 || n > seqs[i - 1])),
+    `reading numbers: ${seqs.join(', ')}`);
+}
+
+const ages = (got) => got.map(g => Math.round(g.age)).join(', ');
 
 test('background: each snapshot carries the reading just taken, not one a whole interval old', { skip: ONLY_LINUX }, async () => {
-  await withEnv({ FAKE_SMI_STAMP: '1' }, async () => {
-    const { svc, snaps } = make({ pollIntervalMs: 500, unfocusedPollIntervalMs: 1500 });
-    svc.setMode('slow');
-    svc.start();
-    await sleep(6000);
-    svc.dispose();
-    const read = snaps.filter(s => s.adapters.length);
-    assert.ok(read.length >= 3, `${read.length} snapshots`);
-    const ages = read.map(age);
-    assert.ok(ages.every(a => a >= 0 && a < 750), `reading ages in ms: ${ages.join(', ')}`);
-  });
+  const r = numbered();
+  try {
+    await withEnv({ FAKE_SMI_STAMP: r.file }, async () => {
+      const { svc } = make({ pollIntervalMs: 500, unfocusedPollIntervalMs: 1500 });
+      svc.onSnapshot(s => r.note(s));
+      svc.setMode('slow');
+      svc.start();
+      await sleep(6000);
+      svc.dispose();
+      assert.ok(r.got.length >= 3, `${r.got.length} snapshots`);
+      eachNew(r.got);
+      assert.ok(r.got.every(g => g.age >= 0 && g.age < 750), `reading ages in ms: ${ages(r.got)}`);
+    });
+  }
+  finally {
+    r.done();
+  }
 });
 
 test('focused: one snapshot per reading, not a second one from a timer', { skip: ONLY_LINUX }, async () => {
-  await withEnv({ FAKE_SMI_STAMP: '1' }, async () => {
-    const { svc, snaps } = make({ pollIntervalMs: 500 });
-    svc.start();
-    await until(() => snaps.length, 3000);
-    const n0 = snaps.length;
-    await sleep(3000);
-    svc.dispose();
-    const n = snaps.length - n0;
-    assert.ok(n >= 4 && n <= 8, `${n} snapshots in 3 s at a 500 ms interval`);
-    const ages = snaps.slice(n0).map(age);
-    assert.ok(ages.every(a => a >= 0 && a < 250), `reading ages in ms: ${ages.join(', ')}`);
-  });
+  const r = numbered();
+  try {
+    await withEnv({ FAKE_SMI_STAMP: r.file }, async () => {
+      const { svc, snaps } = make({ pollIntervalMs: 500 });
+      svc.onSnapshot(s => r.note(s));
+      svc.start();
+      await until(() => snaps.length, 3000);
+      const n0 = snaps.length;
+      await sleep(3000);
+      svc.dispose();
+      const n = snaps.length - n0;
+      assert.ok(n >= 4 && n <= 8, `${n} snapshots in 3 s at a 500 ms interval`);
+      eachNew(r.got);
+      assert.ok(r.got.every(g => g.age >= 0 && g.age < 250), `reading ages in ms: ${ages(r.got)}`);
+    });
+  }
+  finally {
+    r.done();
+  }
 });
 
 test('the first snapshot already has the NVIDIA adapter', { skip: ONLY_LINUX }, async () => {
