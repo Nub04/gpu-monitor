@@ -173,6 +173,24 @@ test('BUILDINFO names the source, the runner, the SDK, the linker and every pack
   assert.ok(calls.some(c => c.cmd === LINKER), 'the linker itself is run for its version');
 });
 
+test('on a pull request BUILDINFO also names the head commit, since GITHUB_SHA is the test merge', () => {
+  const head = 'fedcba9876543210fedcba9876543210fedcba98';
+  const pr = { ...ENV, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/7/merge', BUILDINFO_HEAD_SHA: head };
+  const r = info.buildInfo({ ...at(build()), rid: 'win-x64', env: pr, run: runner().run, osInfo: 'Test OS 1.0' });
+  assert.deepStrictEqual(r.problems, []);
+  const l = lines(r.text);
+  assert.deepStrictEqual(l.slice(1, 4), [`commit: ${ENV.GITHUB_SHA}`, `head commit: ${head}`, 'ref: refs/pull/7/merge'], r.text);
+  // CI passes the head commit on every event; it is empty outside a pull request.
+  for (const env of [ENV, { ...ENV, BUILDINFO_HEAD_SHA: '' }]) {
+    const p = info.buildInfo({ ...at(build()), rid: 'win-x64', env, run: runner().run, osInfo: 'Test OS 1.0' });
+    assert.deepStrictEqual(p.problems, []);
+    assert.ok(!p.text.includes('head commit'), p.text);
+  }
+  const none = info.buildInfo({ ...at(build()), rid: 'win-x64', env: { ...pr, BUILDINFO_HEAD_SHA: '' }, run: runner().run, osInfo: 'Test OS 1.0' });
+  assert.match(none.problems.join('\n'), /the pull request's head commit is not set/, none.text);
+  assert.ok(lines(none.text).includes('head commit: (not set)'), none.text);
+});
+
 test('BUILDINFO takes the linker from the cached lookup when the log has no link line, and names Visual Studio', () => {
   const work = build({ log: 'nothing about linking' });
   const native = path.join(work, 'obj', 'Release', 'net11.0', 'win-x64', 'native');

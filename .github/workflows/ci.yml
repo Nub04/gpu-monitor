@@ -132,6 +132,8 @@ jobs:
         env:
           RID: ${{ matrix.rid }}
           BUILDINFO_RUNS_ON: ${{ matrix.os }}
+          # Empty unless the event is a pull request, whose GITHUB_SHA is GitHub's test merge.
+          BUILDINFO_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/build-info.js (Join-Path $env:RUNNER_TEMP 'gpumon-build') $env:RID (Join-Path $env:RUNNER_TEMP 'gpumon-record')
       - name: Check gpumon.exe
         shell: pwsh

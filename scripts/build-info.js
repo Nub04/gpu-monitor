@@ -8,7 +8,8 @@
 // default item globs cannot reach it. It holds build.log, the publish's detailed MSBuild
 // log, and packages/, the build's NUGET_PACKAGES, empty before the build.
 // It writes BUILDINFO-<rid>.txt in the build folder:
-//   - the commit, ref, event and run (from GitHub Actions)
+//   - the commit, ref, event and run (from GitHub Actions), and on a pull request the
+//     head commit of its branch (BUILDINFO_HEAD_SHA), since GITHUB_SHA is the test merge
 //   - the runner image and OS, and the runs-on label (BUILDINFO_RUNS_ON)
 //   - the SHA-256 of gpumon.exe and of the two source files
 //   - global.json and the NuGet sources
@@ -106,9 +107,16 @@ function buildInfo({ work, rid, record = work, env = process.env, run = defaultR
   if (!env.GITHUB_SHA) {
     problems.push('GITHUB_SHA is not set; BUILDINFO is written by CI');
   }
+  // On a pull request GITHUB_SHA is the merge GitHub makes for the test, not a commit on
+  // the branch, so the branch's own commit is recorded too.
+  const pr = /^pull_request/.test(env.GITHUB_EVENT_NAME ?? '');
+  if (pr && !env.BUILDINFO_HEAD_SHA) {
+    problems.push("the pull request's head commit is not set (BUILDINFO_HEAD_SHA)");
+  }
   const lines = [
     `BUILDINFO: gpumon.exe for ${rid}`,
     `commit: ${set(env.GITHUB_SHA)}`,
+    ...pr ? [`head commit: ${set(env.BUILDINFO_HEAD_SHA)}`] : [],
     `ref: ${set(env.GITHUB_REF)}`,
     `event: ${set(env.GITHUB_EVENT_NAME)}`,
     `run: ${set(env.GITHUB_RUN_ID)}, attempt ${set(env.GITHUB_RUN_ATTEMPT)}`,
