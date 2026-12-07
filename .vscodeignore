@@ -9,3 +9,4 @@ tsconfig.json
 bench/**
 .github/**
 SECURITY.md
+scripts/**
