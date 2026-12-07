@@ -238,3 +238,38 @@ test('a restart while a one-shot call is running leaves one polling loop, not tw
   const n = smi.starts().length - n0;
   assert.ok(n >= 3 && n <= 5, `${n} one-shot calls in 4 s at a 1 s interval`);
 });
+
+test('stop() leaves no timer of the polling loop behind', { skip: ONLY_LINUX }, () => {
+  const { svc } = make();
+  // Every timeout made between start() and stop(), run with nothing in between, so no
+  // other test's timer can be counted. stop() must have cleared them all.
+  const realSet = global.setTimeout;
+  const realClear = global.clearTimeout;
+  const pending = new Map();
+  global.setTimeout = function (fn, ms, ...args) {
+    const t = realSet(function (...a) {
+      pending.delete(t);
+      return fn.apply(this, a);
+    }, ms, ...args);
+    pending.set(t, ms);
+    return t;
+  };
+  global.clearTimeout = function (t) {
+    pending.delete(t);
+    return realClear(t);
+  };
+  try {
+    svc.start();
+    svc.stop();
+  }
+  finally {
+    global.setTimeout = realSet;
+    global.clearTimeout = realClear;
+  }
+  const left = Array.from(pending.values());
+  for (const t of pending.keys()) {
+    realClear(t);
+  }
+  svc.dispose();
+  assert.deepStrictEqual(left, [], `timeouts still pending after stop(), by delay in ms: ${left.join(', ')}`);
+});

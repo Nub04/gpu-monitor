@@ -183,6 +183,8 @@ export class GpuService implements vscode.Disposable {
   private epoch = 0;
   private restartTimer: ReturnType<typeof setTimeout> | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
+  /** The polling loop's wait for its first nvidia-smi reading. stop() clears it. */
+  private firstReadingTimer: ReturnType<typeof setTimeout> | undefined;
   /** Failures in a row, for the restart delay. */
   private failures = 0;
   /**
@@ -366,6 +368,10 @@ export class GpuService implements vscode.Disposable {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = undefined;
+    }
+    if (this.firstReadingTimer) {
+      clearTimeout(this.firstReadingTimer);
+      this.firstReadingTimer = undefined;
     }
     if (this.child) {
       const c = this.child;
@@ -1245,7 +1251,8 @@ export class GpuService implements vscode.Disposable {
       this.nv.start(this.intervalMs, !this.slow);
       // The first sample waits for the first reading, so it is not published without
       // the GPU. If nvidia-smi gives nothing, the other adapters still show soon.
-      setTimeout(() => {
+      this.firstReadingTimer = setTimeout(() => {
+        this.firstReadingTimer = undefined;
         if (epoch === this.epoch && !got) {
           tick();
         }
