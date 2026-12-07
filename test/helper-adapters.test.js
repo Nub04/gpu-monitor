@@ -43,7 +43,7 @@ const unread = (set) => set.map(a => adapter(a.id, a.name, a.luid));
 
 /** One snapshot line of gpumon.exe. source 'dxgi' is its first, counter-free line. */
 function line(source, adapters, processes = []) {
-  return JSON.stringify({ v: 2, ts: Date.now(), platform: 'windows', source, sampleMs: 1, procDetail: false, onBattery: null, adapters, processes }) + '\n';
+  return JSON.stringify({ v: 2, ts: Date.now(), platform: 'windows', source, sampleMs: source === 'dxgi' ? 0 : 1, procDetail: false, onBattery: null, adapters, processes }) + '\n';
 }
 
 /** gpumon.exe's diag line: the DXGI list, hidden adapters included, and the counter LUIDs. */

@@ -970,11 +970,14 @@ const EXPLAINED = /helper in this package is not signed/;
  * snapshots. Windows gives UNKNOWN for a program that Smart App Control or another
  * application control policy blocks (seen in Windows Sandbox), EPERM for access denied.
  */
-function spawnAs(answers) {
+function spawnAs(answers, custom) {
   const cp = require('child_process');
   const real = cp.spawn;
   cp.spawn = function (cmd, ...rest) {
     const a = answers[cmd];
+    if (a === 'custom') {
+      return custom();
+    }
     if (a === 'dxgi-then-exit') {
       const child = fakeChild();
       setImmediate(() => {
@@ -1020,14 +1023,15 @@ function refusedSetup() {
 
 // UNKNOWN is libuv's code for any Windows error it has no name for. A Smart App Control
 // block gave it in Windows Sandbox, so the log names application control as the likely
-// cause. EPERM (access denied) and EACCES have other causes too, so the log lists them.
+// cause. EPERM (access denied, or a privilege not held) and EACCES (elevation required,
+// or a file that cannot be accessed) have other causes, so the log lists them.
 const WORDING = {
   UNKNOWN: { short: 'Windows refused to start it', long: [/Windows refused to start the bundled helper \(UNKNOWN\)\./,
     /Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed/] },
   EPERM: { short: 'Windows denied access to it', long: [/Windows denied access to the bundled helper \(EPERM\)\./,
     /An application control policy, an antivirus program or the file's permissions can cause this\./] },
-  EACCES: { short: 'Windows denied access to it', long: [/Windows denied access to the bundled helper \(EACCES\)\./,
-    /An application control policy, an antivirus program or the file's permissions can cause this\./] }
+  EACCES: { short: 'Windows did not allow it to start', long: [/Windows did not allow the bundled helper to start \(EACCES\)\./,
+    /Node gives this code when a program needs to run as administrator or its file cannot be accessed, which an antivirus program or the file's permissions can cause\./] }
 };
 
 for (const [code, words] of Object.entries(WORDING)) {
@@ -1137,5 +1141,56 @@ test('when the next collector is refused too, nothing is said to run instead yet
   }
   assert.equal(t.count(EXPLAINED), 0, t.log().join('\n'));
   assert.equal(t.count(/runs instead/), 0);
+  t.svc.dispose();
+});
+
+// ---------------------------------------------------------------- no counter reading
+
+// A helper whose GPU counters could not be opened prints every line with source 'dxgi'.
+function dxgiForever(child) {
+  const timer = setInterval(() => child.stdout.write(DXGI), 20);
+  const kill = child.kill;
+  child.kill = () => {
+    clearInterval(timer);
+    kill();
+  };
+  return child;
+}
+
+test('a bundled helper that sends only counter-free snapshots is ended at the second limit, and PowerShell takes over', async () => {
+  const t = refusedSetup();
+  t.svc.conf = { ...t.svc.conf, interval: 50 };
+  t.svc.counterReadingMs = 100;
+  t.svc.firstSnapshotMs = { helper: 100, powershell: 60000 };
+  let bundled;
+  const undo = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => (bundled = dxgiForever(fakeChild())));
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(/PowerShell collector started/) === 1, 3000), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.ok(bundled.killed >= 1, 'the helper was ended');
+  const said = t.log().filter(l => /bundled helper sent snapshots but no GPU counter reading within/.test(l));
+  assert.equal(said.length, 1, t.log().join('\n'));
+  assert.match(said[0], /its GPU performance counters could not be read; it is not tried again until the collector is restarted/);
+  assert.ok(t.svc.bundledFailed);
+  t.svc.dispose();
+});
+
+test('a helper whose counter reading comes after some counter-free snapshots, within the limit, is kept', async () => {
+  const t = limited('bundled');
+  const ok = fakeChild();
+  t.svc.watch(ok, t.svc.epoch, 'bundled helper', 100);
+  ok.stdout.write(DXGI);
+  await sleep(30);
+  ok.stdout.write(DXGI);
+  await sleep(30);
+  ok.stdout.write(DXGI + PDH);
+  await sleep(400);
+  assert.equal(t.count(/sent no|sent snapshots but/), 0, t.log().join('\n'));
+  assert.equal(ok.killed, 0);
+  assert.strictEqual(t.svc.child, ok);
   t.svc.dispose();
 });

@@ -100,7 +100,7 @@ export type Mode = 'normal' | 'slow' | 'paused';
  * with counter data, within its limit for that (stalled).
  */
 interface End {
-  why: 'refused' | 'exited' | 'silent' | 'stalled';
+  why: 'refused' | 'exited' | 'silent' | 'stalled' | 'nocounters';
   code?: number | string | null;
   ms?: number;
 }
@@ -125,9 +125,10 @@ export function oneLine(s: unknown): string {
  * The codes Node reports when Windows will not start a program, as libuv maps the
  * Windows errors: UNKNOWN for any error libuv has no name for, among them error 4551,
  * "An Application Control policy has blocked this file" (seen with Smart App Control in
- * Windows Sandbox); EPERM for access denied, which an application control policy, an
- * antivirus program or the file's permissions can cause; EACCES for elevation required
- * or a file that cannot be opened. Only UNKNOWN has been seen for a blocked helper.
+ * Windows Sandbox); EPERM for access denied or a privilege not held, which an application
+ * control policy, an antivirus program or the file's permissions can cause; EACCES for
+ * elevation required or a file that cannot be accessed. Only UNKNOWN has been seen for a
+ * blocked helper.
  */
 const REFUSED = new Set(['UNKNOWN', 'EPERM', 'EACCES']);
 
@@ -979,6 +980,8 @@ export class GpuService implements vscode.Disposable {
     let first = false;
     // Set at the second snapshot: the first has no counter data yet (see below).
     let working = false;
+    // Set when a later line from the helper had no counter data either.
+    let counterFree = false;
     let rl: readline.Interface | undefined;
     let limit: ReturnType<typeof setTimeout> | undefined;
     let over = false;
@@ -1007,7 +1010,7 @@ export class GpuService implements vscode.Disposable {
           arm(ms, end, kind, true);
           return;
         }
-        onEnd(end);
+        onEnd(end.why === 'stalled' && counterFree ? { ...end, why: 'nocounters' } : end);
         try { child.kill(); } catch { /* gone */ }
       }, ms);
     };
@@ -1029,14 +1032,12 @@ export class GpuService implements vscode.Disposable {
       return;
     }
     this.log(`${what} started (pid ${child.pid}${this.wantProcesses ? ', process detail' : ''})`);
-    if (what === 'bundled helper') {
-      // It started, so a refusal from before is no longer what happened.
-      this.refusedCode = undefined;
-    }
-    else if (this.refusedCode) {
+    if (this.refusedCode && what !== 'bundled helper') {
       this.log(this.refusedCode === 'UNKNOWN'
         ? `Windows refused to start the bundled helper (UNKNOWN). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`
-        : `Windows denied access to the bundled helper (${this.refusedCode}). An application control policy, an antivirus program or the file's permissions can cause this. The helper in this package is not signed. The ${what} runs instead.`);
+        : this.refusedCode === 'EPERM'
+          ? `Windows denied access to the bundled helper (EPERM). An application control policy, an antivirus program or the file's permissions can cause this. The helper in this package is not signed. The ${what} runs instead.`
+          : `Windows did not allow the bundled helper to start (EACCES). Node gives this code when a program needs to run as administrator or its file cannot be accessed, which an antivirus program or the file's permissions can cause. The helper in this package is not signed. The ${what} runs instead.`);
       this.refusedCode = undefined;
       this.refusalExplained = true;
     }
@@ -1086,6 +1087,12 @@ export class GpuService implements vscode.Disposable {
           arm(Math.max(extraMs, spawnedAt + readingMs - this.clock()), { why: 'stalled', ms: readingMs }, 'counter-reading');
         }
       }
+      else if (obj.source === 'dxgi') {
+        // The helper prints every line counter-free when its GPU counters could not be
+        // opened (gpumon.cs: HasCounters). Such a line is not a counter reading, so the
+        // second limit still runs.
+        counterFree = true;
+      }
       else if (!working) {
         // Only a second snapshot counts as working. Both collectors send a counter-free
         // first one before they open the counters, and a collector that then exits
@@ -1131,9 +1138,11 @@ export class GpuService implements vscode.Disposable {
     const ms = end.ms ?? 0;
     const span = ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`;
     const refused = bundled && end.why === 'refused' && REFUSED.has(String(code));
-    const how = end.why === 'refused' ? `could not be started (${code})${refused ? (code === 'UNKNOWN' ? ': Windows refused to start it' : ': Windows denied access to it') : ''}`
+    const said = code === 'UNKNOWN' ? 'Windows refused to start it' : code === 'EPERM' ? 'Windows denied access to it' : 'Windows did not allow it to start';
+    const how = end.why === 'refused' ? `could not be started (${code})${refused ? `: ${said}` : ''}`
       : end.why === 'silent' ? `sent no snapshot within ${span} and was ended`
         : end.why === 'stalled' ? `sent no counter reading within ${span} and was ended`
+          : end.why === 'nocounters' ? `sent snapshots but no GPU counter reading within ${span} and was ended: its GPU performance counters could not be read`
           : bundled && !working ? `exited before its first counter reading (code ${code})`
             : `exited (code ${code})`;
     if (bundled && !working) {
