@@ -109,7 +109,9 @@ function load(html) {
       const el = cards()[i];
       return { removed: el.removed, points: el.querySelector('canvas').points, stats: el.querySelector('.stats').textContent };
     },
-    status: () => document.getElementById('status').textContent
+    status: () => document.getElementById('status').textContent,
+    procs: () => document.getElementById('procs').innerHTML,
+    foot: () => document.getElementById('foot').textContent
   };
 }
 

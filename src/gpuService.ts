@@ -90,6 +90,11 @@ export interface Snapshot {
   source?: string;
   sampleMs?: number;
   collector?: string;
+  /**
+   * true when the helper runs but Windows' GPU performance counters could not be read:
+   * no load, per-process figures or memory use, only the GPU list and power states.
+   */
+  noCounters?: boolean;
 }
 
 export type Mode = 'normal' | 'slow' | 'paused';
@@ -100,7 +105,7 @@ export type Mode = 'normal' | 'slow' | 'paused';
  * with counter data, within its limit for that (stalled).
  */
 interface End {
-  why: 'refused' | 'exited' | 'silent' | 'stalled' | 'nocounters';
+  why: 'refused' | 'exited' | 'silent' | 'stalled';
   code?: number | string | null;
   ms?: number;
 }
@@ -292,6 +297,15 @@ export class GpuService implements vscode.Disposable {
   private refusedCode: string | undefined;
   /** Whether that has been said in this session. restart() leaves it set, so it is said once. */
   private refusalExplained = false;
+  /**
+   * Set when the helper kept sending snapshots without counter data past its second
+   * limit: Windows' GPU performance counters could not be read. The helper keeps running
+   * and every snapshot says so (Snapshot.noCounters), until a counter reading arrives
+   * or the collector is restarted by hand.
+   */
+  private noCounters = false;
+  /** Whether that has been logged since the last restart by hand. */
+  private noCountersSaid = false;
   /** The pinned SHA-256 of each bundled helper. A field, so that tests can pin their own. */
   private hashes: Readonly<Record<string, string>> = HELPER_SHA256;
   /**
@@ -433,6 +447,8 @@ export class GpuService implements vscode.Disposable {
     // A restart by hand tries the bundled helper again, which may have been unblocked.
     this.bundledFailed = undefined;
     this.refusedCode = undefined;
+    this.noCounters = false;
+    this.noCountersSaid = false;
     if (process.platform === 'win32' && this.backend === 'legacy') {
       this.backend = 'native';
     }
@@ -969,7 +985,8 @@ export class GpuService implements vscode.Disposable {
    * second snapshot within firstMs plus counterReadingMs or two intervals, if longer.
    * Both limits run from the start on the monotonic clock. One that fires more than
    * LIMIT_LATE_MS late is waited for once more, and the second limit always leaves the
-   * counterReadingMs or two intervals after the first snapshot.
+   * counterReadingMs or two intervals after the first snapshot. A helper that sent more
+   * snapshots by then, all without counter data, is not ended: see keepWithoutCounters.
    */
   private watch(child: cp.ChildProcess, epoch: number, what: string, firstMs?: number): void {
     this.child = child;
@@ -1010,9 +1027,30 @@ export class GpuService implements vscode.Disposable {
           arm(ms, end, kind, true);
           return;
         }
-        onEnd(end.why === 'stalled' && counterFree ? { ...end, why: 'nocounters' } : end);
+        if (end.why === 'stalled' && counterFree) {
+          keepWithoutCounters();
+          return;
+        }
+        onEnd(end);
         try { child.kill(); } catch { /* gone */ }
       }, ms);
+    };
+    // A helper that sent more lines, all without counter data, opened no GPU counters
+    // (gpumon.cs: HasCounters). It still lists the GPUs and their power states, and no
+    // other collector would do better on this machine, so it keeps running and the
+    // snapshots say that load is not available. An exit after this is not a failed start.
+    const keepWithoutCounters = () => {
+      if (over || this.disposed || this.child !== child || epoch !== this.epoch) {
+        return;
+      }
+      working = true;
+      this.failures = 0;
+      this.earlyEnds = 0;
+      this.noCounters = true;
+      if (!this.noCountersSaid) {
+        this.noCountersSaid = true;
+        this.log(`${what} runs, but Windows' GPU performance counters could not be read (no counter reading within ${Math.round(readingMs / 1000)} s of its start): load, per-process figures and memory use are not available. The GPU list and each GPU's power state are. Restart Collector tries again.`);
+      }
     };
     // A process that could not be created reports 'error' and never 'exit'.
     child.on('error', (e: NodeJS.ErrnoException) => {
@@ -1037,7 +1075,7 @@ export class GpuService implements vscode.Disposable {
         ? `Windows refused to start the bundled helper (UNKNOWN). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`
         : this.refusedCode === 'EPERM'
           ? `Windows denied access to the bundled helper (EPERM). An application control policy, an antivirus program or the file's permissions can cause this. The helper in this package is not signed. The ${what} runs instead.`
-          : `Windows did not allow the bundled helper to start (EACCES). Node gives this code when a program needs to run as administrator or its file cannot be accessed, which an antivirus program or the file's permissions can cause. The helper in this package is not signed. The ${what} runs instead.`);
+          : `Windows did not allow the bundled helper to start (EACCES). Node gives this code when a program needs to run as administrator or Windows cannot open its file. The helper in this package is not signed. The ${what} runs instead.`);
       this.refusedCode = undefined;
       this.refusalExplained = true;
     }
@@ -1082,29 +1120,37 @@ export class GpuService implements vscode.Disposable {
         clearTimeout(limit);
         this.log(`first snapshot after ${Math.round(this.clock() - spawnedAt)} ms`);
         if (readingMs) {
-          // At least extraMs from now: more only after a sleep, when the first snapshot
-          // came after its own limit and the time from the start has run out.
+          // Normally the limit stays where it was: readingMs from the start, which leaves
+          // more than extraMs. Only a first snapshot that came after firstMs (after a
+          // sleep, when the first limit waited once more) leaves less; then the limit is
+          // extraMs from now instead.
           arm(Math.max(extraMs, spawnedAt + readingMs - this.clock()), { why: 'stalled', ms: readingMs }, 'counter-reading');
         }
       }
       else if (obj.source === 'dxgi') {
         // The helper prints every line counter-free when its GPU counters could not be
         // opened (gpumon.cs: HasCounters). Such a line is not a counter reading, so the
-        // second limit still runs.
+        // second limit still runs; see keepWithoutCounters.
         counterFree = true;
       }
-      else if (!working) {
-        // Only a second snapshot counts as working. Both collectors send a counter-free
-        // first one before they open the counters, and a collector that then exits
-        // because it cannot (no GPU counters on this machine) would otherwise be
-        // restarted for good instead of giving way to the next one.
-        working = true;
-        clearTimeout(limit);
-        this.failures = 0;
-        this.earlyEnds = 0;
-        if (bundled && !this.tidied) {
-          this.tidied = true;
-          this.tidyBuilds().catch(e => this.log(`old builds could not be removed: ${e?.message ?? e}`));
+      else {
+        if (this.noCounters) {
+          this.noCounters = false;
+          this.log(`${what}: GPU counter readings arrived; load is shown again`);
+        }
+        if (!working) {
+          // Only a second snapshot counts as working. Both collectors send a counter-free
+          // first one before they open the counters, and a collector that then exits
+          // because it cannot (no GPU counters on this machine) would otherwise be
+          // restarted for good instead of giving way to the next one.
+          working = true;
+          clearTimeout(limit);
+          this.failures = 0;
+          this.earlyEnds = 0;
+          if (bundled && !this.tidied) {
+            this.tidied = true;
+            this.tidyBuilds().catch(e => this.log(`old builds could not be removed: ${e?.message ?? e}`));
+          }
         }
       }
       this.handle(this.normalize(obj));
@@ -1112,7 +1158,8 @@ export class GpuService implements vscode.Disposable {
   }
   /**
    * A collector exited or could not be started: start the next one. "Working" means it
-   * sent a second snapshot, the first one with counter data.
+   * sent a second snapshot, the first one with counter data, or that it was kept running
+   * without counter data at its second limit (keepWithoutCounters).
    *
    * A bundled helper that never worked (blocked by Smart App Control, AppLocker or
    * antivirus, or broken) is not tried again until a restart by hand, and the next
@@ -1142,7 +1189,6 @@ export class GpuService implements vscode.Disposable {
     const how = end.why === 'refused' ? `could not be started (${code})${refused ? `: ${said}` : ''}`
       : end.why === 'silent' ? `sent no snapshot within ${span} and was ended`
         : end.why === 'stalled' ? `sent no counter reading within ${span} and was ended`
-          : end.why === 'nocounters' ? `sent snapshots but no GPU counter reading within ${span} and was ended: its GPU performance counters could not be read`
           : bundled && !working ? `exited before its first counter reading (code ${code})`
             : `exited (code ${code})`;
     if (bundled && !working) {
@@ -1214,6 +1260,9 @@ export class GpuService implements vscode.Disposable {
     }
     if (this.backend === 'native' && snap.source !== 'dxgi') {
       unreadToZero(snap.adapters);
+    }
+    if (this.backend === 'native' && this.noCounters) {
+      snap.noCounters = true;
     }
     if (snap.procDetail) {
       this.wsl.apply(snap, Math.max(20000, this.intervalMs * 2));

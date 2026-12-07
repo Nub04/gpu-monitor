@@ -1031,7 +1031,8 @@ const WORDING = {
   EPERM: { short: 'Windows denied access to it', long: [/Windows denied access to the bundled helper \(EPERM\)\./,
     /An application control policy, an antivirus program or the file's permissions can cause this\./] },
   EACCES: { short: 'Windows did not allow it to start', long: [/Windows did not allow the bundled helper to start \(EACCES\)\./,
-    /Node gives this code when a program needs to run as administrator or its file cannot be accessed, which an antivirus program or the file's permissions can cause\./] }
+    /Node gives this code when a program needs to run as administrator or Windows cannot open its file\. The helper/],
+    not: /antivirus|permissions/ }
 };
 
 for (const [code, words] of Object.entries(WORDING)) {
@@ -1046,6 +1047,9 @@ for (const [code, words] of Object.entries(WORDING)) {
       assert.ok(t.log().some(l => l.includes(`bundled helper could not be started (${code}): ${words.short};`)), t.log().join('\n'));
       for (const re of words.long) {
         assert.match(said[0], re);
+      }
+      if (words.not) {
+        assert.doesNotMatch(said[0], words.not);
       }
       assert.match(said[0], /The PowerShell collector runs instead\./);
       if (code !== 'UNKNOWN') {
@@ -1146,9 +1150,16 @@ test('when the next collector is refused too, nothing is said to run instead yet
 
 // ---------------------------------------------------------------- no counter reading
 
+// A GPU as the helper prints it when its GPU counters could not be opened: listed, with
+// its power state, but no load and no memory figures (gpumon.cs: HasCounters).
+const GPU_DXGI = JSON.stringify({ ts: 1, platform: 'windows', source: 'dxgi', processes: [],
+  adapters: [{ id: 0, name: 'Example GPU', vendor: 'intel', integrated: true, luid: '0x1', util: null, engines: {} }] }) + '\n';
+const GPU_PDH = JSON.stringify({ ts: 2, platform: 'windows', source: 'pdh', sampleMs: 1, processes: [],
+  adapters: [{ id: 0, name: 'Example GPU', vendor: 'intel', integrated: true, luid: '0x1', util: 12, engines: { '3D': 12 } }] }) + '\n';
+
 // A helper whose GPU counters could not be opened prints every line with source 'dxgi'.
-function dxgiForever(child) {
-  const timer = setInterval(() => child.stdout.write(DXGI), 20);
+function dxgiForever(child, line = GPU_DXGI) {
+  const timer = setInterval(() => child.stdout.write(line), 20);
   const kill = child.kill;
   child.kill = () => {
     clearInterval(timer);
@@ -1157,40 +1168,150 @@ function dxgiForever(child) {
   return child;
 }
 
-test('a bundled helper that sends only counter-free snapshots is ended at the second limit, and PowerShell takes over', async () => {
+const NO_COUNTERS_SAID = /Windows' GPU performance counters could not be read/;
+
+/**
+ * refusedSetup() with a bundled helper that prints counter-free lines for ever. The
+ * second limit is 300 ms + 300 ms from the start. Returns the helpers started so far.
+ */
+function noCountersSetup(line) {
   const t = refusedSetup();
   t.svc.conf = { ...t.svc.conf, interval: 50 };
-  t.svc.counterReadingMs = 100;
-  t.svc.firstSnapshotMs = { helper: 100, powershell: 60000 };
-  let bundled;
-  const undo = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => (bundled = dxgiForever(fakeChild())));
+  t.svc.counterReadingMs = 300;
+  t.svc.firstSnapshotMs = { helper: 300, powershell: 60000 };
+  const helpers = [];
+  const undo = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => {
+    const c = dxgiForever(fakeChild(), line);
+    helpers.push(c);
+    return c;
+  });
+  return { ...t, helpers, undo };
+}
+
+test('a helper that sends only counter-free snapshots past the second limit keeps running, alone, and the state is said once', async () => {
+  const t = noCountersSetup();
   try {
     await t.svc.startWindows(t.svc.epoch);
-    assert.ok(await until(() => t.count(/PowerShell collector started/) === 1, 3000), t.log().join('\n'));
+    assert.ok(await until(() => t.snaps.length >= 3), t.log().join('\n'));
+    // Before the limit the state is not known yet.
+    assert.ok(t.snaps.every(s => !s.noCounters));
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    const at = t.snaps.length;
+    // Well past the limit: nothing else happens.
+    await sleep(1500);
+    assert.equal(t.helpers.length, 1);
+    assert.equal(t.helpers[0].killed, 0, 'the helper keeps running');
+    assert.strictEqual(t.svc.child, t.helpers[0]);
+    assert.equal(t.count(/PowerShell collector started|helper built on this machine started/), 0, t.log().join('\n'));
+    assert.equal(t.count(/sent no|sent snapshots but|was ended/), 0, t.log().join('\n'));
+    assert.equal(t.svc.bundledFailed, undefined);
+    assert.equal(t.count(NO_COUNTERS_SAID), 1, 'said once');
+    const line = t.log().find(l => NO_COUNTERS_SAID.test(l));
+    assert.match(line, /bundled helper runs/);
+    assert.match(line, /load, per-process figures and memory use are not available/);
+    assert.match(line, /GPU list and each GPU's power state are/);
+    // Every snapshot from then on carries the state, with no load made up.
+    const after = t.snaps.slice(at);
+    assert.ok(after.length >= 10, `${after.length} snapshots`);
+    for (const s of after) {
+      assert.strictEqual(s.noCounters, true);
+      assert.strictEqual(s.adapters[0].util, null);
+    }
   }
   finally {
-    undo();
+    t.undo();
+    t.svc.dispose();
   }
-  assert.ok(bundled.killed >= 1, 'the helper was ended');
-  const said = t.log().filter(l => /bundled helper sent snapshots but no GPU counter reading within/.test(l));
-  assert.equal(said.length, 1, t.log().join('\n'));
-  assert.match(said[0], /its GPU performance counters could not be read; it is not tried again until the collector is restarted/);
-  assert.ok(t.svc.bundledFailed);
-  t.svc.dispose();
 });
 
-test('a helper whose counter reading comes after some counter-free snapshots, within the limit, is kept', async () => {
+test('a counter reading after the no-counters state clears it', async () => {
+  const t = noCountersSetup();
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    const h = t.helpers[0];
+    h.kill();
+    h.killed = 0;
+    const at = t.snaps.length;
+    h.stdout.write(GPU_PDH);
+    assert.ok(await until(() => t.snaps.length > at), t.log().join('\n'));
+    const s = t.snaps[t.snaps.length - 1];
+    assert.ok(!s.noCounters, 'cleared');
+    assert.equal(s.adapters[0].util, 12);
+    assert.equal(t.count(/GPU counter readings arrived/), 1, t.log().join('\n'));
+    assert.strictEqual(t.svc.child, h);
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('Restart Collector starts over from the no-counters state', async () => {
+  const t = noCountersSetup();
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    t.svc.restart();
+    assert.ok(await until(() => t.helpers.length === 2), t.log().join('\n'));
+    const at = t.snaps.length;
+    assert.ok(await until(() => t.snaps.length >= at + 3), t.log().join('\n'));
+    // The new helper's snapshots do not carry the old state, until its own limit.
+    assert.ok(t.snaps.slice(at, at + 3).every(s => !s.noCounters), 'starts over');
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 2, 5000), t.log().join('\n'));
+    assert.equal(t.count(/PowerShell collector started/), 0, t.log().join('\n'));
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('a helper whose counter reading comes after some counter-free snapshots, within the limit, is kept without a state', async () => {
   const t = limited('bundled');
+  t.svc.counterReadingMs = 1000;
   const ok = fakeChild();
-  t.svc.watch(ok, t.svc.epoch, 'bundled helper', 100);
+  // The second limit is 2 s from the start; the counter reading comes after about 60 ms.
+  t.svc.watch(ok, t.svc.epoch, 'bundled helper', 1000);
   ok.stdout.write(DXGI);
   await sleep(30);
   ok.stdout.write(DXGI);
   await sleep(30);
   ok.stdout.write(DXGI + PDH);
-  await sleep(400);
-  assert.equal(t.count(/sent no|sent snapshots but/), 0, t.log().join('\n'));
+  await sleep(2500);
+  assert.equal(t.count(/sent no|was ended/), 0, t.log().join('\n'));
+  assert.equal(t.count(NO_COUNTERS_SAID), 0, t.log().join('\n'));
   assert.equal(ok.killed, 0);
   assert.strictEqual(t.svc.child, ok);
+  assert.ok(t.snaps.every(s => !s.noCounters));
   t.svc.dispose();
 });
+
+for (const power of ['D3', 'D0']) {
+  test(`no counters: an NVIDIA GPU in ${power} is listed with its power state, and nvidia-smi is not started`, async () => {
+    const line = JSON.stringify({ ts: 1, platform: 'windows', source: 'dxgi', processes: [],
+      adapters: [{ id: 0, name: 'Example NVIDIA GPU', vendor: 'nvidia', luid: '0x2', power, util: null, engines: {} }] }) + '\n';
+    const t = noCountersSetup(line);
+    let starts = 0;
+    t.svc.nv.start = () => { starts++; };
+    try {
+      await t.svc.startWindows(t.svc.epoch);
+      assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+      const at = t.snaps.length;
+      await sleep(1000);
+      assert.equal(starts, 0, 'nvidia-smi not started');
+      const after = t.snaps.slice(at);
+      assert.ok(after.length >= 10, `${after.length} snapshots`);
+      for (const s of after) {
+        assert.strictEqual(s.noCounters, true);
+        assert.equal(s.adapters[0].power, power);
+        assert.strictEqual(s.adapters[0].util, null);
+        assert.strictEqual(s.adapters[0].sensors, power === 'D0' ? undefined : 'asleep');
+      }
+    }
+    finally {
+      t.undo();
+      t.svc.dispose();
+    }
+  });
+}

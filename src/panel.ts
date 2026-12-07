@@ -315,7 +315,9 @@ function html(): string {
     c.t2.textContent = a.vendor || '';
     c.big.textContent = isNum(a.util) ? a.util.toFixed(0) + '%' : '-';
     spark(c.canvas, h);
-    if (h.length) {
+    if (last && last.noCounters) {
+      c.stats.textContent = "Load not available: Windows' GPU performance counters could not be read. Restart Collector tries again.";
+    } else if (h.length) {
       let sum = 0, peak = 0;
       for (const v of h) { sum += v; if (v > peak) peak = v; }
       c.stats.textContent = 'Avg ' + (sum / h.length).toFixed(1) + '%   Peak ' + peak.toFixed(0) + '%   (last ' + h.length + ' samples)';
@@ -406,7 +408,8 @@ function html(): string {
       }
     }
     if (!out) {
-      const msg = s.procDetail === false ? 'Collecting process data' : q ? 'No process matches the filter' : 'No GPU activity';
+      const msg = s.noCounters ? "Per-process figures not available: Windows' GPU performance counters could not be read"
+        : s.procDetail === false ? 'Collecting process data' : q ? 'No process matches the filter' : 'No GPU activity';
       out = '<tr><td colspan="8" class="muted">' + msg + '</td></tr>';
     }
     $('procs').innerHTML = out;
@@ -424,7 +427,8 @@ function html(): string {
     for (const a of s.adapters) renderAdapter(a);
     if (!s.adapters.length) $('status').textContent = 'No GPU found';
     renderProcs();
-    const src = s.collector === 'native' ? 'performance counters (PDH)' : s.collector === 'legacy' ? 'performance counters (PowerShell)' : s.platform;
+    const src = s.noCounters ? "helper, GPU list only (Windows' GPU performance counters could not be read)"
+      : s.collector === 'native' ? 'performance counters (PDH)' : s.collector === 'legacy' ? 'performance counters (PowerShell)' : s.platform;
     const nv = s.adapters.some(a => a.nvidia) ? ' + nvidia-smi' : '';
     $('foot').textContent = 'Source: ' + src + nv + (isNum(s.sampleMs) && s.sampleMs > 0 ? '   Sample cost ' + s.sampleMs + ' ms' : '') +
       '   Updated ' + new Date(s.ts).toLocaleTimeString();

@@ -92,11 +92,13 @@ function plain(s: unknown): string {
   return String(s ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/[[\]()<>`]/g, '').trim().slice(0, 80);
 }
 
-function tooltipText(snap: Snapshot): string {
+/** The status bar tooltip. Exported for the tests. */
+export function tooltipText(snap: Snapshot): string {
   let t = '';
   for (const a of snap.adapters) {
     t += `**${md(a.name)}** (${a.integrated ? 'integrated' : 'discrete'})\n\n`;
-    const rows = [`Load: ${isNum(a.util) ? a.util.toFixed(1) + '%' : 'n/a'}`];
+    const rows = [`Load: ${isNum(a.util) ? a.util.toFixed(1) + '%'
+      : snap.noCounters ? "not available: Windows' GPU performance counters could not be read" : 'n/a'}`];
     if (isNum(a.memUsedMB)) {
       rows.push(`VRAM: ${a.memUsedMB} MB${a.memTotalMB ? ` / ${a.memTotalMB} MB` : ''}`);
     }
