@@ -394,7 +394,11 @@ export class GpuService implements vscode.Disposable {
     }
     else if (previous === 'paused' || !this.child && !this.pollTimer) {
       this.failures = 0;
-      this.earlyEnds = 0;
+      // Only a stay in pause starts the count toward PowerShell again. A focus change
+      // during the restart delay keeps it, so a helper that keeps dying is still replaced.
+      if (previous === 'paused') {
+        this.earlyEnds = 0;
+      }
       this.start();
     }
     else {

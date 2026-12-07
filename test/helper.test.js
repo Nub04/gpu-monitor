@@ -685,6 +685,30 @@ test('a limit that fires less than 5 s late ends the helper at once, as one on t
   t.svc.dispose();
 });
 
+test('a focus change during the restart delay keeps the count toward the switch to PowerShell', async () => {
+  const t = make(RUNS);
+  t.svc.helper = 'built';
+  const what = 'helper built on this machine';
+  const early = fakeChild();
+  t.svc.watch(early, t.svc.epoch, what);
+  early.emit('exit', 3);
+  assert.ok(await until(() => t.count(/helper built on this machine exited \(code 3\); restarting in 3 s/) === 1), t.log().join('\n'));
+  // The window loses focus while the restart waits, which starts the collector at once.
+  let starts = 0;
+  t.svc.start = () => { starts++; };
+  t.svc.setMode('slow');
+  assert.equal(starts, 1);
+  clearTimeout(t.svc.restartTimer);
+  t.svc.restartTimer = undefined;
+  // A second end before a counter reading is still the second in a row.
+  const again = fakeChild();
+  t.svc.watch(again, t.svc.epoch, what);
+  again.emit('exit', 3);
+  assert.ok(await until(() => t.svc.backend === 'legacy'), t.log().join('\n'));
+  assert.equal(t.count(/failed twice before its first counter reading; switching to the PowerShell collector/), 1);
+  t.svc.dispose();
+});
+
 test('leaving pause starts both failure counts from zero', () => {
   const mod = service();
   const svc = new mod.GpuService(stub.context(tmp()));
