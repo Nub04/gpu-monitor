@@ -6,7 +6,7 @@
 //
 // Given a folder (CI: the downloaded packages), it takes the package for this runner from
 // it: gpu-monitor-win32-<arch>-<version>.vsix on Windows, the universal one elsewhere.
-// Downloads the current stable VS Code into .vscode-test/, installs the package into a
+// Downloads VS Code (VSCODE_VERSION) into .vscode-test/, installs the package into a
 // profile of its own there (extensions, user data, logs) and starts VS Code with
 // suite.js as its test. On Windows the package must be the one for this CPU, and the
 // bundled helper must start, give its second snapshot, the first that counts as
@@ -20,6 +20,9 @@ const { downloadAndUnzipVSCode, runVSCodeCommand, runTests } = require('@vscode/
 
 const ROOT = path.join(__dirname, '..', '..');
 const LIMIT_MS = 5 * 60 * 1000;
+// The VS Code the packages are tested in: the version the smoke test last passed with.
+// Raise it on purpose, and check the result, rather than following each release.
+const VSCODE_VERSION = '1.149.0';
 
 /** What the test expects for this package on this runner, or why it cannot run here. */
 function expectFor(file) {
@@ -151,8 +154,8 @@ async function main(argv) {
     process.exit(1);
   }, LIMIT_MS);
   try {
-    const exe = await downloadAndUnzipVSCode({ version: 'stable', cachePath: cache });
-    const out = await runVSCodeCommand([...profileArgs, '--install-extension', vsix], { version: 'stable', cachePath: cache });
+    const exe = await downloadAndUnzipVSCode({ version: VSCODE_VERSION, cachePath: cache });
+    const out = await runVSCodeCommand([...profileArgs, '--install-extension', vsix], { version: VSCODE_VERSION, cachePath: cache });
     console.log(out.stdout.trim());
     installed = fs.readdirSync(dirs.extensionsDir).find(n => n.toLowerCase().startsWith(`${id.toLowerCase()}-`));
     if (!installed) {
