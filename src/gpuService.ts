@@ -6,6 +6,8 @@ import path = require('path');
 import readline = require('readline');
 import { NvidiaSource, mergeNvidia, rowToAdapter } from './nvidia';
 import { WslResolver, WslProcess } from './wsl';
+import { HELPER_SHA256 } from './helperHashes';
+import { bundledHelper } from './helper';
 
 /** The busiest process on one adapter, as the collector reports it. */
 export interface TopProcess {
@@ -136,12 +138,15 @@ export function linuxStart(pid: number, root = '/proc'): string | null {
 /**
  * Collects GPU snapshots.
  *
- * Windows: a compiled collector (media/gpumon.cs, built once per version with the
- * installed .NET SDK, as a Native AOT program where possible) reads the GPU performance
+ * Windows: a helper program (gpumon.exe, from media/gpumon.cs) reads the GPU performance
  * counters through PDH and is steered over stdin, so interval and process-detail
- * changes never restart it. NVIDIA extras come from nvidia-smi. If the collector cannot
- * be built or run (no SDK, or blocked by Smart App Control or AppLocker), the
- * PowerShell collector is used.
+ * changes never restart it. The collector is, in this order:
+ *  1. the bundled helper, bin/<rid>/gpumon.exe, when its SHA-256 matches the one pinned
+ *     in helperHashes.ts (checked right before every start);
+ *  2. a helper built once per version with the installed .NET SDK (Native AOT where
+ *     possible), when the bundled one is missing, refused, blocked or exits at once;
+ *  3. the PowerShell collector, when no helper can be built or run.
+ * NVIDIA extras come from nvidia-smi.
  *
  * Linux/macOS: nvidia-smi, amdgpu sysfs and ioreg, polled.
  */
@@ -165,6 +170,20 @@ export class GpuService implements vscode.Disposable {
   private _onBattery: boolean | undefined;
   conf!: Conf;
   private building: Promise<string> | undefined;
+  /** Which helper is running or starting: the bundled one, or the one built on this machine. */
+  private helper: 'bundled' | 'built' | undefined;
+  /** How the helper built on this machine was built, for Show Log. */
+  private builtKind: string | undefined;
+  /** Why the bundled helper is not in use, for Show Log. */
+  private bundledSkip: string | undefined;
+  /**
+   * Set when the bundled helper could not be started or exited before its first reading
+   * (blocked by Smart App Control or AppLocker, say). It is then not tried again until
+   * the collector is restarted by hand, so a blocked helper cannot cause a restart loop.
+   */
+  private bundledFailed: string | undefined;
+  /** The pinned SHA-256 of each bundled helper. A field, so that tests can pin their own. */
+  private hashes: Readonly<Record<string, string>> = HELPER_SHA256;
   private polling = false;
   private pollAgain = false;
   private readonly kills = new Map<number, (err?: string) => void>();
@@ -237,8 +256,25 @@ export class GpuService implements vscode.Disposable {
     this.channel.appendLine(`[${new Date().toISOString()}] ${oneLine(message)}`);
   }
   showLog(): void {
-    this.log(`backend ${this.backend}, mode ${this._mode}, interval ${this.intervalMs} ms, process detail ${this.wantProcesses}`);
+    const skipped = this.backend !== 'poll' && this.bundledSkip ? `; bundled helper not used: ${this.bundledSkip}` : '';
+    this.log(`collector: ${this.collectorName()}${skipped}; mode ${this._mode}, interval ${this.intervalMs} ms, process detail ${this.wantProcesses}`);
     this.channel?.show(true);
+  }
+  /** The collector in use, as Show Log names it. */
+  private collectorName(): string {
+    if (this.backend === 'poll') {
+      return `polling (${process.platform})`;
+    }
+    if (this.backend === 'legacy') {
+      return 'PowerShell collector';
+    }
+    if (this.helper === 'bundled') {
+      return `bundled helper (bin/${this.rid()}/gpumon.exe, SHA-256 checked before each start)`;
+    }
+    if (this.helper === 'built') {
+      return `helper built on this machine${this.builtKind ? ` (${this.builtKind})` : ''}`;
+    }
+    return 'helper, not started yet';
   }
   // ---------------------------------------------------------------- control
   start(): void {
@@ -257,6 +293,8 @@ export class GpuService implements vscode.Disposable {
   }
   restart(): void {
     this.failures = 0;
+    // A restart by hand tries the bundled helper again, which may have been unblocked.
+    this.bundledFailed = undefined;
     if (process.platform === 'win32' && this.backend === 'legacy') {
       this.backend = 'native';
     }
@@ -409,24 +447,47 @@ export class GpuService implements vscode.Disposable {
     });
   }
   // ---------------------------------------------------------------- Windows
+  /**
+   * Start the Windows collector: the bundled helper if it passes its check, else the
+   * helper built on this machine, else the PowerShell collector. The bundled helper is
+   * checked here, right before each start, restarts included; a result is never kept.
+   */
   private async startWindows(epoch: number): Promise<void> {
     if (this.backend === 'native') {
+      if (!this.bundledFailed) {
+        const found = await bundledHelper(this.context.asAbsolutePath('bin'), this.rid(), this.hashes);
+        if (epoch !== this.epoch) {
+          return;
+        }
+        if (found.exe) {
+          this.bundledSkip = undefined;
+          this.helper = 'bundled';
+          this.spawnNative(found.exe, epoch, 'bundled helper');
+          return;
+        }
+        if (found.reason !== this.bundledSkip) {
+          this.log(`bundled helper not used: ${found.reason}`);
+        }
+        this.bundledSkip = found.reason;
+      }
       let exe: string | undefined;
       try {
         exe = await this.ensureCollector();
       }
       catch (e: any) {
-        this.log(`compiled collector unavailable (${e?.message ?? e}); using the PowerShell collector`);
+        this.log(`helper could not be built on this machine (${e?.message ?? e}); using the PowerShell collector`);
         this.backend = 'legacy';
       }
       if (epoch !== this.epoch) {
         return;
       }
       if (exe) {
-        this.spawnNative(exe, epoch);
+        this.helper = 'built';
+        this.spawnNative(exe, epoch, 'helper built on this machine');
         return;
       }
     }
+    this.helper = undefined;
     this.spawnLegacy(epoch);
   }
   /** dotnet.exe of the machine-wide .NET SDK, by absolute path, or nothing. */
@@ -498,9 +559,15 @@ export class GpuService implements vscode.Disposable {
       const actual = await this.manifest(home).catch(() => undefined);
       return !!actual && JSON.stringify(Object.entries(actual).sort()) === JSON.stringify(Object.entries(expected).sort());
     };
+    // The build kept from before: a Native AOT build is the program alone, a .NET build
+    // has gpumon.dll next to it.
+    const reuse = () => {
+      this.builtKind = 'gpumon.dll' in (this.context.globalState.get<Record<string, string>>(stateKey) ?? {}) ? '.NET' : 'Native AOT';
+      return exe;
+    };
     await this.tidy(dir, path.basename(home));
     if (await valid()) {
-      return exe;
+      return reuse();
     }
     // Several windows start together and would all build at once. The first one to
     // create the lock folder builds; the others wait for its result.
@@ -520,14 +587,14 @@ export class GpuService implements vscode.Disposable {
         }
         await new Promise(r => setTimeout(r, 500));
         if (await valid()) {
-          return exe;
+          return reuse();
         }
       }
     }
     const work = path.join(dir, `work-${process.pid}-${Date.now()}`);
     try {
       if (await valid()) {
-        return exe;
+        return reuse();
       }
       const started = Date.now();
       await fs.promises.mkdir(work);
@@ -592,6 +659,7 @@ export class GpuService implements vscode.Disposable {
         }
       }
       this.log(`collector built as ${kind} in ${Math.round((Date.now() - started) / 1000)} s`);
+      this.builtKind = kind;
       return exe;
     }
     finally {
@@ -664,7 +732,7 @@ export class GpuService implements vscode.Disposable {
       NUGET_HTTP_CACHE_PATH: path.join(work, 'nuget-http-cache')
     };
   }
-  private spawnNative(exe: string, epoch: number): void {
+  private spawnNative(exe: string, epoch: number, what: string): void {
     const args = ['--interval', String(this.intervalMs), '--rows', String(this.rows)];
     if (this.wantProcesses) {
       args.push('--processes');
@@ -673,7 +741,7 @@ export class GpuService implements vscode.Disposable {
       args.push('--eco');
     }
     const child = cp.spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: this.cleanEnv(), cwd: path.dirname(exe) });
-    this.watch(child, epoch, 'collector');
+    this.watch(child, epoch, what);
   }
   /** The system PowerShell by absolute path, or nothing. A bare name is never run. */
   private powershellPath(): string | null {
@@ -698,6 +766,7 @@ export class GpuService implements vscode.Disposable {
   }
   private watch(child: cp.ChildProcess, epoch: number, what: string): void {
     this.child = child;
+    const bundled = this.backend === 'native' && this.helper === 'bundled';
     const spawnedAt = Date.now();
     let first = false;
     this.log(`${what} started (pid ${child.pid ?? '?'}${this.wantProcesses ? ', process detail' : ''})`);
@@ -748,7 +817,7 @@ export class GpuService implements vscode.Disposable {
       this.handle(this.normalize(obj));
     });
     let ended = false;
-    const onEnd = (code: number | string | null | undefined) => {
+    const onEnd = (code: number | string | null | undefined, notStarted = false) => {
       if (ended) {
         return;
       }
@@ -758,9 +827,27 @@ export class GpuService implements vscode.Disposable {
         return;
       }
       this.child = undefined;
+      if (bundled && !first) {
+        // Blocked (Smart App Control, AppLocker, antivirus) or broken. The next collector
+        // starts at once and the bundled helper is not tried again until a restart by
+        // hand. This is not counted as a failure, so the helper built on this machine
+        // still gets its own tries before the PowerShell collector.
+        const how = notStarted ? `could not be started (${code ?? '?'})` : `exited before its first reading (code ${code ?? '?'})`;
+        this.bundledFailed = `it ${how}`;
+        this.bundledSkip = this.bundledFailed;
+        this.helper = undefined;
+        this.log(`bundled helper ${how}; it is not tried again until the collector is restarted`);
+        this.restartTimer = setTimeout(() => {
+          this.restartTimer = undefined;
+          if (epoch === this.epoch && this._mode !== 'paused') {
+            this.startWindows(epoch).catch(e => this.log(`collector start failed: ${e?.message ?? e}`));
+          }
+        }, 0);
+        return;
+      }
       this.failures++;
       if (this.backend === 'native' && !first && this.failures >= 2) {
-        this.log('compiled collector keeps exiting before its first snapshot; switching to the PowerShell collector');
+        this.log('helper built on this machine keeps exiting before its first snapshot; switching to the PowerShell collector');
         this.backend = 'legacy';
       }
       const delay = Math.min(3000 * 2 ** (this.failures - 1), 300000);
@@ -777,7 +864,7 @@ export class GpuService implements vscode.Disposable {
     child.on('error', (e: NodeJS.ErrnoException) => {
       this.log(`${what} error: ${e.message}`);
       if (child.pid === undefined) {
-        onEnd(e.code);
+        onEnd(e.code, true);
       }
     });
     child.on('exit', code => onEnd(code));
