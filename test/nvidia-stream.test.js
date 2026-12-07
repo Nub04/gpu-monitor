@@ -2,7 +2,9 @@
 // NvidiaSource against the fake nvidia-smi when things go wrong: a field the driver
 // does not know, a run of failures that have nothing to do with the fields, a binary
 // that cannot be started, loop mode going silent without exiting, and a first reading
-// that is slow to come. Every process here is a fake nvidia-smi this test started.
+// that is slow to come. Every process here is a fake nvidia-smi this test started. The
+// fake is a #!/bin/sh script started directly, which Windows cannot do, so these tests
+// are skipped on Windows.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -11,7 +13,7 @@ const path = require('path');
 const { NvidiaSource } = require('../out/nvidia');
 const { sleep } = require('./support/load');
 
-const linux = process.platform === 'linux';
+const NO_SHELL = process.platform === 'win32' && 'Windows cannot start the #!/bin/sh fake nvidia-smi directly';
 const FAKE = path.join(__dirname, 'support', 'fake-nvidia-smi');
 
 const made = [];
@@ -51,7 +53,7 @@ function withEnv(vars) {
   return () => withEnv(old);
 }
 
-test('a field the driver does not know moves to a smaller field set, and it stays there', { skip: !linux }, async () => {
+test('a field the driver does not know moves to a smaller field set, and it stays there', { skip: NO_SHELL }, async () => {
   const restore = withEnv({ FAKE_SMI_REJECT: 'clocks_event_reasons.active' });
   try {
     const { nv } = source();
@@ -66,7 +68,7 @@ test('a field the driver does not know moves to a smaller field set, and it stay
   }
 });
 
-test('failures that every field set shares do not give up the full field set', { skip: !linux }, async () => {
+test('failures that every field set shares do not give up the full field set', { skip: NO_SHELL }, async () => {
   const restore = withEnv({ FAKE_SMI_FAIL: '1' });
   let nv, lines;
   try {
@@ -88,7 +90,7 @@ test('failures that every field set shares do not give up the full field set', {
   nv.stop();
 });
 
-test('a binary that cannot be started is retried, and readings come once it can', { skip: !linux }, async () => {
+test('a binary that cannot be started is retried, and readings come once it can', { skip: NO_SHELL }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
   const exe = path.join(dir, 'nvidia-smi');
   try {
@@ -106,7 +108,7 @@ test('a binary that cannot be started is retried, and readings come once it can'
   }
 });
 
-test('loop mode that goes silent without exiting is stopped and started again', { skip: !linux }, async () => {
+test('loop mode that goes silent without exiting is stopped and started again', { skip: NO_SHELL }, async () => {
   const restore = withEnv({ FAKE_SMI_HANG: '1' });
   try {
     const { nv, lines } = source();
@@ -126,7 +128,7 @@ test('loop mode that goes silent without exiting is stopped and started again', 
   }
 });
 
-test('a first reading that takes a while to come is waited for, not stopped', { skip: !linux }, async () => {
+test('a first reading that takes a while to come is waited for, not stopped', { skip: NO_SHELL }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
   const log = path.join(dir, 'starts');
   const restore = withEnv({ FAKE_SMI_DELAY: '8', FAKE_SMI_LOG: log });
@@ -149,7 +151,7 @@ test('a first reading that takes a while to come is waited for, not stopped', { 
   }
 });
 
-test('loop mode stopped before its first reading keeps its field set', { skip: !linux }, async () => {
+test('loop mode stopped before its first reading keeps its field set', { skip: NO_SHELL }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
   const log = path.join(dir, 'starts');
   const restore = withEnv({ FAKE_SMI_SILENT: '1', FAKE_SMI_LOG: log });
@@ -175,7 +177,7 @@ test('loop mode stopped before its first reading keeps its field set', { skip: !
   }
 });
 
-test('loop mode that hangs on the basic field set still goes back to the set the failures began with', { skip: !linux }, async () => {
+test('loop mode that hangs on the basic field set still goes back to the set the failures began with', { skip: NO_SHELL }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-smi-'));
   const log = path.join(dir, 'starts');
   // Both larger sets name pstate and are refused at once; the basic set does not, and

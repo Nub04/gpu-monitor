@@ -10,7 +10,10 @@ const path = require('path');
 const { service, fakeSmi, sleep } = require('./support/load');
 const stub = require('./support/vscode');
 
-const linux = process.platform === 'linux';
+// The Linux backend (nvidia-smi in loop mode, process start times from /proc) runs only
+// on Linux: macOS reads ioreg and Windows runs a collector.
+const ONLY_LINUX = process.platform !== 'linux' && 'tests the Linux backend, which runs only on Linux';
+const linux = !ONLY_LINUX;
 const smi = linux ? fakeSmi() : undefined;
 
 // Every service made here is disposed at the end, also when an assertion failed early,
@@ -55,7 +58,7 @@ test('linuxStart reads field 22 even when the name holds spaces and parentheses'
   }
 });
 
-test('focused: one nvidia-smi in loop mode, not one per sample', { skip: !linux }, async () => {
+test('focused: one nvidia-smi in loop mode, not one per sample', { skip: ONLY_LINUX }, async () => {
   const before = smi.starts().length;
   const { svc, snaps } = make();
   const t0 = Date.now();
@@ -76,7 +79,7 @@ test('focused: one nvidia-smi in loop mode, not one per sample', { skip: !linux 
   assert.ok(snaps.length >= 5);
 });
 
-test('background: one-shot calls at the slow rate, and back to loop mode on focus', { skip: !linux }, async () => {
+test('background: one-shot calls at the slow rate, and back to loop mode on focus', { skip: ONLY_LINUX }, async () => {
   const before = smi.starts().length;
   const { svc } = make();
   svc.start();
@@ -93,7 +96,7 @@ test('background: one-shot calls at the slow rate, and back to loop mode on focu
   assert.match(last, /-lms 500/);
 });
 
-test('dispose ends the nvidia-smi it started', { skip: !linux }, async () => {
+test('dispose ends the nvidia-smi it started', { skip: ONLY_LINUX }, async () => {
   const { svc } = make();
   svc.start();
   await sleep(300);
@@ -104,7 +107,7 @@ test('dispose ends the nvidia-smi it started', { skip: !linux }, async () => {
   await exited;
 });
 
-test('process detail: none while the dashboard is hidden, at most every 5 s while shown', { skip: !linux }, async () => {
+test('process detail: none while the dashboard is hidden, at most every 5 s while shown', { skip: ONLY_LINUX }, async () => {
   smi.apps(['4321, /usr/bin/python3, 100']);
   const before = smi.starts().length;
   const { svc, snaps } = make();
@@ -121,7 +124,7 @@ test('process detail: none while the dashboard is hidden, at most every 5 s whil
   svc.dispose();
 });
 
-test('Linux kill: refused for a changed start time, done for the listed one', { skip: !linux }, async () => {
+test('Linux kill: refused for a changed start time, done for the listed one', { skip: ONLY_LINUX }, async () => {
   const { svc, mod } = make();
   const { child, exited } = sleeper();
   try {

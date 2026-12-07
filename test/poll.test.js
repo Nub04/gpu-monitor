@@ -7,7 +7,11 @@ const path = require('path');
 const { service, fakeSmi, sleep } = require('./support/load');
 const stub = require('./support/vscode');
 
-const linux = process.platform === 'linux';
+// The Linux poll backend: nvidia-smi in loop mode drives the samples. macOS reads ioreg
+// and Windows runs a collector, so this backend runs only on Linux. The fake nvidia-smi's
+// time stamps also need GNU date.
+const ONLY_LINUX = process.platform !== 'linux' && 'tests the Linux poll backend, which runs only on Linux';
+const linux = !ONLY_LINUX;
 const smi = linux ? fakeSmi() : undefined;
 
 const made = [];
@@ -62,7 +66,7 @@ async function withEnv(vars, fn) {
 // The fake writes the time it printed a row into the power field.
 const age = (s) => s.ts - s.adapters[0].powerW;
 
-test('background: each snapshot carries the reading just taken, not one a whole interval old', { skip: !linux }, async () => {
+test('background: each snapshot carries the reading just taken, not one a whole interval old', { skip: ONLY_LINUX }, async () => {
   await withEnv({ FAKE_SMI_STAMP: '1' }, async () => {
     const { svc, snaps } = make({ pollIntervalMs: 500, unfocusedPollIntervalMs: 1500 });
     svc.setMode('slow');
@@ -76,7 +80,7 @@ test('background: each snapshot carries the reading just taken, not one a whole 
   });
 });
 
-test('focused: one snapshot per reading, not a second one from a timer', { skip: !linux }, async () => {
+test('focused: one snapshot per reading, not a second one from a timer', { skip: ONLY_LINUX }, async () => {
   await withEnv({ FAKE_SMI_STAMP: '1' }, async () => {
     const { svc, snaps } = make({ pollIntervalMs: 500 });
     svc.start();
@@ -91,7 +95,7 @@ test('focused: one snapshot per reading, not a second one from a timer', { skip:
   });
 });
 
-test('the first snapshot already has the NVIDIA adapter', { skip: !linux }, async () => {
+test('the first snapshot already has the NVIDIA adapter', { skip: ONLY_LINUX }, async () => {
   for (const mode of ['normal', 'slow']) {
     const { svc, snaps } = make();
     svc.setMode(mode);
@@ -103,7 +107,7 @@ test('the first snapshot already has the NVIDIA adapter', { skip: !linux }, asyn
   }
 });
 
-test('a failing nvidia-smi still lets a snapshot through soon', { skip: !linux }, async () => {
+test('a failing nvidia-smi still lets a snapshot through soon', { skip: ONLY_LINUX }, async () => {
   await withEnv({ FAKE_SMI_FAIL: '1' }, async () => {
     const { svc, snaps } = make({ pollIntervalMs: 2000 });
     const t0 = Date.now();
@@ -116,7 +120,7 @@ test('a failing nvidia-smi still lets a snapshot through soon', { skip: !linux }
   });
 });
 
-test('the process list uses the nvidia-smi that was found, also when it is not on PATH', { skip: !linux }, async () => {
+test('the process list uses the nvidia-smi that was found, also when it is not on PATH', { skip: ONLY_LINUX }, async () => {
   smi.apps(['4321, /usr/bin/python3, 100']);
   const { svc, snaps } = make();
   svc.start();
@@ -137,7 +141,7 @@ test('the process list uses the nvidia-smi that was found, also when it is not o
   assert.equal(last.processes[0].pid, 4321);
 });
 
-test('showing the dashboard again brings process rows at once, not after an interval', { skip: !linux }, async () => {
+test('showing the dashboard again brings process rows at once, not after an interval', { skip: ONLY_LINUX }, async () => {
   smi.apps(['4321, /usr/bin/python3, 100']);
   const { svc, snaps } = make({ pollIntervalMs: 3000 });
   svc.start();
@@ -153,7 +157,7 @@ test('showing the dashboard again brings process rows at once, not after an inte
   assert.ok(ms < 1000, `process rows after ${Date.now() - t0} ms`);
 });
 
-test('a restart while a one-shot call is running leaves one polling loop, not two', { skip: !linux }, async () => {
+test('a restart while a one-shot call is running leaves one polling loop, not two', { skip: ONLY_LINUX }, async () => {
   const { svc } = make({ pollIntervalMs: 500, unfocusedPollIntervalMs: 1000 });
   // setMode starts the service, and start() at once restarts it while the first
   // one-shot nvidia-smi is still out.

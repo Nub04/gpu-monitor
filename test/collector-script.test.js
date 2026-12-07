@@ -45,7 +45,7 @@ test('Add-Type does not turn compiler warnings into a failed DXGI lookup', () =>
 
 const ps = powershell();
 test('a LIB variable naming a missing folder still gives the DXGI adapters',
-  { skip: !ps || process.env.GPU_MONITOR_PS_TEST !== '1' }, () => {
+  { skip: (!ps && 'needs Windows PowerShell') || (process.env.GPU_MONITOR_PS_TEST !== '1' && 'runs the real collector, so only on request: GPU_MONITOR_PS_TEST=1') }, () => {
     const { dir, file } = firstSnapshotCopy();
     try {
       const script = process.platform === 'win32' ? file : cp.execFileSync('wslpath', ['-w', file]).toString().trim();

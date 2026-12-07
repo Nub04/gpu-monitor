@@ -1,7 +1,10 @@
 'use strict';
 // The bundled helper (bin/<rid>/gpumon.exe): the check made before every start, and the
 // order the collectors are tried in on Windows. The order is driven here with small
-// shell scripts standing in for gpumon.exe, so those tests run on Linux only.
+// #!/bin/sh scripts standing in for gpumon.exe. The service starts them directly, as it
+// starts the real helper, and Windows can start only real programs that way, so those
+// tests are skipped on Windows. The tests that drive watch() with a stand-in process
+// object run everywhere.
 const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('crypto');
@@ -11,7 +14,7 @@ const path = require('path');
 const { service, sleep, OUT } = require('./support/load');
 const stub = require('./support/vscode');
 
-const linux = process.platform === 'linux';
+const NO_SHELL = process.platform === 'win32' && 'Windows cannot start the #!/bin/sh stand-ins for gpumon.exe directly';
 const RID = process.arch === 'arm64' ? 'win-arm64' : 'win-x64';
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const { bundledHelper } = require(path.join(OUT, 'helper.js'));
@@ -89,7 +92,7 @@ test('the helper folder must hold the helper and nothing else', async () => {
   assert.match((await bundledHelper(path.join(tmp(), 'bin'), RID, pinned)).reason, new RegExp(`bin.${RID}`));
 });
 
-test('a link in place of the helper is refused', { skip: process.platform === 'win32' }, async () => {
+test('a link in place of the helper is refused', { skip: process.platform === 'win32' && 'creating a symbolic link on Windows needs administrator rights or Developer Mode' }, async () => {
   const real = pkg({ 'gpumon.exe': 'helper' });
   const p = pkg({});
   fs.symlinkSync(real.exe, p.exe);
@@ -150,7 +153,7 @@ async function until(fn, ms = 3000) {
 const BUNDLED_STARTED = /bundled helper started \(pid \d+/;
 const BUILT_STARTED = /helper built on this machine started \(pid \d+/;
 
-test('order: the bundled helper runs when its hash matches, and Show Log names it', { skip: !linux }, async () => {
+test('order: the bundled helper runs when its hash matches, and Show Log names it', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => t.snaps.length >= 2), t.log().join('\n'));
@@ -163,7 +166,7 @@ test('order: the bundled helper runs when its hash matches, and Show Log names i
   t.svc.dispose();
 });
 
-test('order: a bundled helper that does not match is skipped for the one built on this machine', { skip: !linux }, async () => {
+test('order: a bundled helper that does not match is skipped for the one built on this machine', { skip: NO_SHELL }, async () => {
   const t = make(RUNS, { pinned: sha('the released helper') });
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => t.snaps.length >= 2), t.log().join('\n'));
@@ -176,7 +179,7 @@ test('order: a bundled helper that does not match is skipped for the one built o
   t.svc.dispose();
 });
 
-test('order: without a pinned hash (a build from source) the helper is built on this machine, as before', { skip: !linux }, async () => {
+test('order: without a pinned hash (a build from source) the helper is built on this machine, as before', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   t.svc.hashes = {};
   await t.svc.startWindows(t.svc.epoch);
@@ -186,7 +189,7 @@ test('order: without a pinned hash (a build from source) the helper is built on 
   t.svc.dispose();
 });
 
-test('order: a bundled helper that exits at once is not tried again, and the next one starts at once', { skip: !linux }, async () => {
+test('order: a bundled helper that exits at once is not tried again, and the next one starts at once', { skip: NO_SHELL }, async () => {
   const t = make(EXITS);
   const t0 = Date.now();
   await t.svc.startWindows(t.svc.epoch);
@@ -208,7 +211,7 @@ test('order: a bundled helper that exits at once is not tried again, and the nex
   t.svc.dispose();
 });
 
-test('order: a bundled helper that sends only its counter-free first snapshot and exits counts as failed', { skip: !linux }, async () => {
+test('order: a bundled helper that sends only its counter-free first snapshot and exits counts as failed', { skip: NO_SHELL }, async () => {
   const t = make(DXGI_THEN_EXITS);
   const t0 = Date.now();
   await t.svc.startWindows(t.svc.epoch);
@@ -226,7 +229,7 @@ test('order: a bundled helper that sends only its counter-free first snapshot an
   t.svc.dispose();
 });
 
-test('order: a built helper that twice sends only its first snapshot and exits gives way to PowerShell', { skip: !linux }, async () => {
+test('order: a built helper that twice sends only its first snapshot and exits gives way to PowerShell', { skip: NO_SHELL }, async () => {
   const t = make(RUNS, { built: DXGI_THEN_EXITS });
   t.svc.hashes = {};
   const EXITED = /helper built on this machine exited \(code 3\)/;
@@ -313,7 +316,7 @@ test('order: a counter reading starts the count of failures before a reading aga
   t.svc.dispose();
 });
 
-test('order: a bundled helper that cannot be started (blocked) falls through the same way', { skip: !linux || process.getuid?.() === 0 }, async () => {
+test('order: a bundled helper that cannot be started (blocked) falls through the same way', { skip: NO_SHELL || (process.getuid?.() === 0 && 'relies on file permissions, which root can override') }, async () => {
   const t = make(RUNS, { mode: 0o644 });
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
@@ -344,7 +347,7 @@ function refuse(file, code) {
   return () => { cp.spawn = real; };
 }
 
-test('order: a bundled helper that Windows refuses to start (spawn throws) falls through at once', { skip: !linux }, async () => {
+test('order: a bundled helper that Windows refuses to start (spawn throws) falls through at once', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   const undo = refuse(t.p.exe, 'UNKNOWN');
   try {
@@ -398,7 +401,7 @@ test('a collector gets 30 s for its first snapshot if it is a helper, 120 s if i
   svc.dispose();
 });
 
-test('order: a bundled helper that sends nothing is ended at its limit and counts as failed', { skip: !linux }, async () => {
+test('order: a bundled helper that sends nothing is ended at its limit and counts as failed', { skip: NO_SHELL }, async () => {
   const t = make(SILENT);
   // Short limits stand in for 30 s and 120 s; the PowerShell one must not apply here.
   t.svc.firstSnapshotMs = { helper: 200, powershell: 60000 };
@@ -424,7 +427,7 @@ test('order: a bundled helper that sends nothing is ended at its limit and count
   t.svc.dispose();
 });
 
-test('order: a built helper that sends nothing is ended at its limit, the same way as an early exit', { skip: !linux }, async () => {
+test('order: a built helper that sends nothing is ended at its limit, the same way as an early exit', { skip: NO_SHELL }, async () => {
   const t = make(RUNS, { built: SILENT });
   t.svc.hashes = {};
   t.svc.firstSnapshotMs = { helper: 200, powershell: 60000 };
@@ -439,7 +442,7 @@ test('order: a built helper that sends nothing is ended at its limit, the same w
   t.svc.dispose();
 });
 
-test('a PowerShell collector that sends nothing is ended at its own limit and started again later', { skip: !linux }, async () => {
+test('a PowerShell collector that sends nothing is ended at its own limit and started again later', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   t.svc.backend = 'legacy';
   const ps = path.join(tmp(), 'powershell.exe');
@@ -584,7 +587,7 @@ function noPipes(file, code) {
   return () => { cp.spawn = real; };
 }
 
-test('order: a bundled helper started without pipes (out of file handles) falls through like any failed start', { skip: !linux }, async () => {
+test('order: a bundled helper started without pipes (out of file handles) falls through like any failed start', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   const undo = noPipes(t.p.exe, 'EMFILE');
   try {
@@ -619,7 +622,7 @@ test('a PowerShell collector started without pipes is started again later, not l
   t.svc.dispose();
 });
 
-test('order: the check runs again before every start, so a helper changed since is refused', { skip: !linux }, async () => {
+test('order: the check runs again before every start, so a helper changed since is refused', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => t.snaps.length >= 2));
@@ -640,7 +643,7 @@ test('order: the check runs again before every start, so a helper changed since 
   t.svc.dispose();
 });
 
-test('order: with no helper that can run, the PowerShell collector is next, with no restart loop', { skip: !linux }, async () => {
+test('order: with no helper that can run, the PowerShell collector is next, with no restart loop', { skip: NO_SHELL }, async () => {
   const t = make(RUNS, { pinned: sha('the released helper') });
   t.svc.ensureCollector = async () => { throw new Error('the .NET SDK was not found'); };
   await t.svc.startWindows(t.svc.epoch);
@@ -654,7 +657,7 @@ test('order: with no helper that can run, the PowerShell collector is next, with
   t.svc.dispose();
 });
 
-test('order: nothing is started when the collector was stopped during the check', { skip: !linux }, async () => {
+test('order: nothing is started when the collector was stopped during the check', { skip: NO_SHELL }, async () => {
   const t = make(RUNS);
   const starting = t.svc.startWindows(t.svc.epoch);
   t.svc.stop();
@@ -716,7 +719,7 @@ async function withBuilds(bundled, { sdk = true } = {}) {
   return { ...t, storage, current, old, work, key };
 }
 
-test('old builds: once the bundled helper gives a counter reading, builds of earlier versions are removed', { skip: !linux }, async () => {
+test('old builds: once the bundled helper gives a counter reading, builds of earlier versions are removed', { skip: NO_SHELL }, async () => {
   const t = await withBuilds(RUNS);
   t.log().length = 0;
   await t.svc.startWindows(t.svc.epoch);
@@ -733,7 +736,7 @@ test('old builds: once the bundled helper gives a counter reading, builds of ear
   t.svc.dispose();
 });
 
-test('old builds: without a .NET SDK there is no build for this version, so every build is removed', { skip: !linux }, async () => {
+test('old builds: without a .NET SDK there is no build for this version, so every build is removed', { skip: NO_SHELL }, async () => {
   const t = await withBuilds(RUNS, { sdk: false });
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => !fs.existsSync(t.old) && !fs.existsSync(t.current)), fs.readdirSync(t.storage).join(', '));
@@ -741,7 +744,7 @@ test('old builds: without a .NET SDK there is no build for this version, so ever
   t.svc.dispose();
 });
 
-test('old builds: nothing is removed before the bundled helper gives a counter reading', { skip: !linux }, async () => {
+test('old builds: nothing is removed before the bundled helper gives a counter reading', { skip: NO_SHELL }, async () => {
   const t = await withBuilds(DXGI_THEN_WAITS);
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => t.snaps.length >= 1), t.log().join('\n'));

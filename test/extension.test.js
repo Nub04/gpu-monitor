@@ -6,7 +6,10 @@ const assert = require('node:assert');
 const cp = require('child_process');
 const { extension, fakeSmi, sleep } = require('./support/load');
 
-const linux = process.platform === 'linux';
+// The End button checks a process by its start time, which it reads from /proc on Linux.
+// macOS has no /proc, and on Windows the start time comes from the collector.
+const ONLY_LINUX = process.platform !== 'linux' && 'the End button reads process start times from /proc, which only Linux has';
+const linux = !ONLY_LINUX;
 const smi = linux ? fakeSmi() : undefined;
 
 const running = [];
@@ -55,7 +58,7 @@ test('the protected list covers Windows, WSL and the sign-in screens', () => {
   }
 });
 
-test('ends a listed process after the confirmation', { skip: !linux }, async () => {
+test('ends a listed process after the confirmation', { skip: ONLY_LINUX }, async () => {
   const { child, exited } = sleeper();
   try {
     const r = await open([`${child.pid}, /usr/bin/sleep, 64`]);
@@ -68,7 +71,7 @@ test('ends a listed process after the confirmation', { skip: !linux }, async () 
   }
 });
 
-test('nothing is ended when the confirmation is cancelled', { skip: !linux }, async () => {
+test('nothing is ended when the confirmation is cancelled', { skip: ONLY_LINUX }, async () => {
   const { child, exited } = sleeper();
   try {
     const r = await open([`${child.pid}, /usr/bin/sleep, 64`]);
@@ -81,7 +84,7 @@ test('nothing is ended when the confirmation is cancelled', { skip: !linux }, as
   }
 });
 
-test('a protected name is refused without asking', { skip: !linux }, async () => {
+test('a protected name is refused without asking', { skip: ONLY_LINUX }, async () => {
   const r = await open(['4242, /x/svchost, 64']);
   const real = process.kill;
   const calls = [];
@@ -97,14 +100,14 @@ test('a protected name is refused without asking', { skip: !linux }, async () =>
   assert.ok(!r.vscode.messages.some(m => m.modal));
 });
 
-test('the extension host itself is refused', { skip: !linux }, async () => {
+test('the extension host itself is refused', { skip: ONLY_LINUX }, async () => {
   const r = await open([`${process.pid}, /usr/bin/node, 64`]);
   await endFromDashboard(r, process.pid, 'End process');
   assert.ok(r.vscode.messages.some(m => /VS Code itself/.test(m.text)));
   assert.ok(!r.vscode.messages.some(m => m.modal));
 });
 
-test('while paused the stale list is not used to end anything', { skip: !linux }, async () => {
+test('while paused the stale list is not used to end anything', { skip: ONLY_LINUX }, async () => {
   const { child, exited } = sleeper();
   try {
     const r = await open([`${child.pid}, /usr/bin/sleep, 64`]);
@@ -119,7 +122,7 @@ test('while paused the stale list is not used to end anything', { skip: !linux }
   }
 });
 
-test("a process running VS Code's own executable is refused, whatever its PID", { skip: !linux }, async () => {
+test("a process running VS Code's own executable is refused, whatever its PID", { skip: ONLY_LINUX }, async () => {
   // Stands for VS Code's GPU process: another PID, the same executable as the host.
   const { child, exited } = sleeper();
   try {

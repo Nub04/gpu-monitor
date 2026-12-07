@@ -45,7 +45,7 @@ function sleeper() {
   return { child, exited };
 }
 
-test('the WSL kill script refuses a PID whose start time differs', { skip: process.platform !== 'linux' }, async () => {
+test('the WSL kill script refuses a PID whose start time differs', { skip: process.platform !== 'linux' && 'the WSL kill script reads /proc, which only Linux has' }, async () => {
   const { child, exited } = sleeper();
   try {
     const start = linuxStart(child.pid);
@@ -61,14 +61,14 @@ test('the WSL kill script refuses a PID whose start time differs', { skip: proce
   }
 });
 
-test('the WSL kill script ends the process it was given', { skip: process.platform !== 'linux' }, async () => {
+test('the WSL kill script ends the process it was given', { skip: process.platform !== 'linux' && 'the WSL kill script reads /proc, which only Linux has' }, async () => {
   const { child, exited } = sleeper();
   const start = linuxStart(child.pid);
   assert.equal(runKillScript(child.pid, start), 0);
   assert.equal(await exited, 'SIGTERM');
 });
 
-test('a kill inside WSL that is not permitted says so', { skip: process.platform !== 'linux' }, async () => {
+test('a kill inside WSL that is not permitted says so', { skip: process.platform !== 'linux' && 'the WSL kill script reads /proc, which only Linux has' }, async () => {
   // A stand-in for wsl.exe that fails the way `kill` does for another user's process.
   const fs = require('fs');
   const os = require('os');
