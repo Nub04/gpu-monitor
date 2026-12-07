@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Built by the extension with the installed .NET SDK, for whatever .NET version that
-       SDK ships. No packages are referenced. -->
+  <!-- Built for the release package (bin/<rid>/gpumon.exe), and by the extension with the
+       installed .NET SDK when that one cannot be used, for whatever .NET version the SDK
+       ships. No packages are referenced. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>

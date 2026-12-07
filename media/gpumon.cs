@@ -1,9 +1,11 @@
 // GPU Monitor collector.
 //
-// Built once per version by the extension with the installed .NET SDK: as a Native AOT
-// program when the C++ build tools are present (one small native file, no JIT, a few
-// megabytes of memory), otherwise as a normal .NET program. It writes one JSON object per
-// line to stdout and reads commands from stdin:
+// Shipped ready-built in the extension package as bin/<rid>/gpumon.exe, a Native AOT
+// program (one small native file, no JIT, a few megabytes of memory). When that one
+// cannot be used, the extension builds this file once per version with the installed
+// .NET SDK: as a Native AOT program when the C++ build tools are present, otherwise as a
+// normal .NET program. It writes one JSON object per line to stdout and reads commands
+// from stdin:
 //   interval <ms>        change the sampling interval (from the next sample on)
 //   processes <0|1>      turn per-process counters and name resolution on or off
 //   rows <n>             maximum number of process rows per snapshot
@@ -27,8 +29,13 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-// Native libraries are loaded from System32 only. The compiled collector lives in a
-// folder the user can write to, and without this the loader would look there first.
+// The libraries this program calls through DllImport (dxgi, pdh, cfgmgr32, ntdll and so
+// on) are loaded from System32 only, not from the program's own folder. This does not
+// cover the libraries in the program's import table, which Windows loads before any of
+// this code runs. KnownDLLs such as kernel32 always come from System32, but for the
+// others (in a Native AOT build: bcrypt.dll and version.dll) Windows looks in the
+// program's folder first. That is why the extension runs this program only from a
+// folder that holds nothing else.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace GpuMon
@@ -1523,7 +1530,8 @@ namespace GpuMon
 
         private static int Main(string[] args)
         {
-            // LOAD_LIBRARY_SEARCH_SYSTEM32, before anything else can load a library.
+            // LOAD_LIBRARY_SEARCH_SYSTEM32 for every library loaded from here on, also by
+            // system libraries on their own. The import table was resolved before this.
             try { SetDefaultDllDirectories(0x800); } catch { }
             bool eco = false;
             for (int i = 0; i < args.Length; i++)
@@ -1540,6 +1548,8 @@ namespace GpuMon
             output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), 1 << 14);
             output.AutoFlush = false;
 
+            // Stdin is watched before DXGI and the counter query are opened, which can take
+            // seconds: if the extension host goes away meanwhile, the process still exits.
             Thread reader = new Thread(ReadCommands);
             reader.IsBackground = true;
             reader.Start();
