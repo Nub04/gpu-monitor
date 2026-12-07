@@ -215,6 +215,61 @@ test('order: a bundled helper that cannot be started (blocked) falls through the
   t.svc.dispose();
 });
 
+/**
+ * Make the next cp.spawn of this file throw, as Node does on Windows for a program that
+ * Windows refuses to start (UNKNOWN or EPERM, for example under Smart App Control or
+ * AppLocker): those errors are thrown by spawn() instead of emitted as 'error'.
+ */
+function refuse(file, code) {
+  const cp = require('child_process');
+  const real = cp.spawn;
+  cp.spawn = function (cmd, ...rest) {
+    if (cmd === file) {
+      const e = new Error(`spawn ${code}`);
+      e.code = code;
+      e.syscall = 'spawn';
+      throw e;
+    }
+    return real.call(this, cmd, ...rest);
+  };
+  return () => { cp.spawn = real; };
+}
+
+test('order: a bundled helper that Windows refuses to start (spawn throws) falls through at once', { skip: !linux }, async () => {
+  const t = make(RUNS);
+  const undo = refuse(t.p.exe, 'UNKNOWN');
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.count(/bundled helper could not be started \(UNKNOWN\)/), 1);
+  assert.equal(t.svc.failures, 0);
+  assert.ok(await until(() => t.snaps.length >= 2));
+  await sleep(300);
+  assert.equal(t.count(BUILT_STARTED), 1, 'no restart loop');
+  t.svc.dispose();
+});
+
+test('a PowerShell collector that Windows refuses to start is retried later, not left dead', async () => {
+  const t = make(RUNS);
+  t.svc.backend = 'legacy';
+  const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  t.svc.powershellPath = () => ps;
+  const undo = refuse(ps, 'EPERM');
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.count(/PowerShell collector could not be started \(EPERM\); restarting in 3 s/), 1, t.log().join('\n'));
+  assert.ok(t.svc.restartTimer, 'a restart is planned');
+  t.svc.dispose();
+});
+
 test('order: the check runs again before every start, so a helper changed since is refused', { skip: !linux }, async () => {
   const t = make(RUNS);
   await t.svc.startWindows(t.svc.epoch);

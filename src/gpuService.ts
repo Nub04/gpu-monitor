@@ -740,8 +740,7 @@ export class GpuService implements vscode.Disposable {
     if (this.conf.eco) {
       args.push('--eco');
     }
-    const child = cp.spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: this.cleanEnv(), cwd: path.dirname(exe) });
-    this.watch(child, epoch, what);
+    this.launch(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: this.cleanEnv(), cwd: path.dirname(exe) }, epoch, what);
   }
   /** The system PowerShell by absolute path, or nothing. A bare name is never run. */
   private powershellPath(): string | null {
@@ -761,8 +760,26 @@ export class GpuService implements vscode.Disposable {
       this.log('Windows PowerShell was not found; no collector can run');
       return;
     }
-    const child = cp.spawn(ps, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    this.watch(child, epoch, 'PowerShell collector');
+    this.launch(ps, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }, epoch, 'PowerShell collector');
+  }
+  /**
+   * Start a collector process. Node reports a failure to create the process in one of
+   * two ways: ENOENT and EACCES come as an 'error' event, other errors are thrown by
+   * spawn() itself. On Windows a program blocked by Smart App Control or AppLocker
+   * gives such a thrown error (UNKNOWN or EPERM). Either way the next collector is
+   * tried, through ended().
+   */
+  private launch(file: string, args: string[], options: cp.SpawnOptions, epoch: number, what: string): void {
+    let child: cp.ChildProcess;
+    try {
+      child = cp.spawn(file, args, options);
+    }
+    catch (e: any) {
+      this.log(`${what} error: ${e?.message ?? e}`);
+      this.ended(epoch, what, this.backend === 'native' && this.helper === 'bundled', false, e?.code, true);
+      return;
+    }
+    this.watch(child, epoch, what);
   }
   private watch(child: cp.ChildProcess, epoch: number, what: string): void {
     this.child = child;
@@ -827,40 +844,9 @@ export class GpuService implements vscode.Disposable {
         return;
       }
       this.child = undefined;
-      if (bundled && !first) {
-        // Blocked (Smart App Control, AppLocker, antivirus) or broken. The next collector
-        // starts at once and the bundled helper is not tried again until a restart by
-        // hand. This is not counted as a failure, so the helper built on this machine
-        // still gets its own tries before the PowerShell collector.
-        const how = notStarted ? `could not be started (${code ?? '?'})` : `exited before its first reading (code ${code ?? '?'})`;
-        this.bundledFailed = `it ${how}`;
-        this.bundledSkip = this.bundledFailed;
-        this.helper = undefined;
-        this.log(`bundled helper ${how}; it is not tried again until the collector is restarted`);
-        this.restartTimer = setTimeout(() => {
-          this.restartTimer = undefined;
-          if (epoch === this.epoch && this._mode !== 'paused') {
-            this.startWindows(epoch).catch(e => this.log(`collector start failed: ${e?.message ?? e}`));
-          }
-        }, 0);
-        return;
-      }
-      this.failures++;
-      if (this.backend === 'native' && !first && this.failures >= 2) {
-        this.log('helper built on this machine keeps exiting before its first snapshot; switching to the PowerShell collector');
-        this.backend = 'legacy';
-      }
-      const delay = Math.min(3000 * 2 ** (this.failures - 1), 300000);
-      this.log(`${what} exited (code ${code ?? '?'}); restarting in ${Math.round(delay / 1000)} s`);
-      this.restartTimer = setTimeout(() => {
-        this.restartTimer = undefined;
-        if (epoch === this.epoch && this._mode !== 'paused') {
-          this.startWindows(epoch).catch(() => { });
-        }
-      }, delay);
+      this.ended(epoch, what, bundled, first, code, notStarted);
     };
-    // A process that could not be created at all (blocked by Smart App Control,
-    // AppLocker or antivirus) reports only 'error', never 'exit'.
+    // A process that could not be created reports 'error' and never 'exit'.
     child.on('error', (e: NodeJS.ErrnoException) => {
       this.log(`${what} error: ${e.message}`);
       if (child.pid === undefined) {
@@ -868,6 +854,44 @@ export class GpuService implements vscode.Disposable {
       }
     });
     child.on('exit', code => onEnd(code));
+  }
+  /**
+   * A collector exited or could not be started: start the next one. A bundled helper
+   * that gave no reading (blocked by Smart App Control, AppLocker or antivirus, or
+   * broken) is not tried again until a restart by hand, and the next collector starts
+   * at once. This is not counted as a failure, so the helper built on this machine still
+   * gets its own tries before the PowerShell collector. Anything else is restarted after
+   * a delay that doubles with each failure in a row.
+   */
+  private ended(epoch: number, what: string, bundled: boolean, first: boolean, code: number | string | null | undefined, notStarted: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    const restart = (delay: number) => {
+      this.restartTimer = setTimeout(() => {
+        this.restartTimer = undefined;
+        if (epoch === this.epoch && this._mode !== 'paused') {
+          this.startWindows(epoch).catch(e => this.log(`collector start failed: ${e?.message ?? e}`));
+        }
+      }, delay);
+    };
+    if (bundled && !first) {
+      const how = notStarted ? `could not be started (${code ?? '?'})` : `exited before its first reading (code ${code ?? '?'})`;
+      this.bundledFailed = `it ${how}`;
+      this.bundledSkip = this.bundledFailed;
+      this.helper = undefined;
+      this.log(`bundled helper ${how}; it is not tried again until the collector is restarted`);
+      restart(0);
+      return;
+    }
+    this.failures++;
+    if (this.backend === 'native' && !first && this.failures >= 2) {
+      this.log('helper built on this machine keeps exiting before its first snapshot; switching to the PowerShell collector');
+      this.backend = 'legacy';
+    }
+    const delay = Math.min(3000 * 2 ** (this.failures - 1), 300000);
+    this.log(`${what} ${notStarted ? `could not be started (${code ?? '?'})` : `exited (code ${code ?? '?'})`}; restarting in ${Math.round(delay / 1000)} s`);
+    restart(delay);
   }
   private normalize(s: any): Snapshot {
     if (s.adapters && !Array.isArray(s.adapters)) {
