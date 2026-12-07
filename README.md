@@ -70,6 +70,48 @@ Bitwise operators alone do not speed up much in JavaScript. The gains come from 
 
 Both were already small next to reading the collector's JSON line (about 11 µs per poll), so the monitor's own CPU use barely changes. Normalising adapter names once per merge was tried and reverted, since it made no measurable difference.
 
+### Memory over a long day (0.4.0)
+
+`npm run soak` replays a day of use in rounds and checks that nothing grows with use or stays held after it. It loads the built extension under plain Node with the tests' stand-ins for VS Code and nvidia-smi. It does not run in VS Code and starts no real GPU tool. It replays four days:
+
+- `linux`, 200 rounds on the Linux path (nvidia-smi). Each round opens the dashboard, shows its process table, hides it, shows it again and closes it. Rounds also lose and regain focus, change settings, pause and resume, run Restart Collector, end a listed process, and kill nvidia-smi so that it is restarted.
+- `helper`, 200 rounds of the same on the Windows path, with stand-ins for `gpumon.exe`, the helper built on the machine, the PowerShell collector and `wsl.exe`. Rounds also pause on battery and make the bundled helper fail in five ways, so that the next collector takes over.
+- `idle` and `idle-helper`, 72 rounds each with an idle stretch in every round: throttled in the background, nothing visible, the dashboard in a background tab, or paused on battery.
+
+Short settings stand in for the long delays. After each round the script forces garbage collection and records the heap, timers, other handles, child processes, listeners, commands, the extension's tables (load history, process rows, nvidia-smi readings, WSL processes) and the lines it logged. For each it takes the slope per round over the second half of the run and fails when a slope is above its limit. The limits are in `scripts/soak.js`.
+
+Measured with Node 26.3.1 on Linux (WSL2), median of 5 runs, with the two fixes below:
+
+| Day | Samples | Heap used, first and last round | Heap used, slope per round | Old space, slope per round |
+|---|---|---|---|---|
+| `linux` | 1649 | 5364 KB, 6416 KB | 1.56 KB | 0.16 KB |
+| `helper` | 2547 | 5568 KB, 6773 KB | 1.34 KB | 0.12 KB |
+| `idle` | 246 | 5251 KB, 5965 KB | 2.86 KB | 0.20 KB |
+| `idle-helper` | 1115 | 5568 KB, 6176 KB | 2.39 KB | 0.15 KB |
+
+Heap used includes Node's own heap and the script's, about 4.2 MB before the extension is loaded.
+
+- No count grew on any day: timers, child processes, listeners, commands, open dashboards, load history (120 samples per GPU), process rows, nvidia-smi readings, WSL processes, modules, and log lines per round. After deactivation no timer, child process, listener, command or open handle was left.
+- Heap used rose by 1.3 to 2.9 KB per round. Heap snapshots taken halfway and at the end of each day show V8's compiled code and its metadata growing. The extension's objects, arrays and strings stayed the same: within 3 KB over 100 rounds.
+- The extension keeps no log in memory. It wrote 2.5 lines per round on the Linux path and 5 on the Windows path to VS Code's output channel, at the same rate at the end as at the start.
+
+Found and fixed:
+
+- On Linux, the wait for nvidia-smi's first reading (1.5 s) was not cleared when polling stopped. When polling stopped or restarted within 1.5 s of starting, for example at a quick focus change, the timer stayed until it ran out, and then did nothing. It is now cleared. The soak restarts polling far more often than real use does: timers waiting at the end of a round on the `linux` day went from a median of 9 (1 to 16) to 2 (1 to 2). The change in heap is within noise.
+- On Linux, the list of processes on the GPU was kept after the dashboard was closed or moved to a background tab, although it is read again when the dashboard is shown. It is now let go: 8.2 KB for the 40 processes of the soak, about 200 bytes per process.
+
+Heap held by the extension (heap used after garbage collection, minus the heap before it was loaded), default settings, median of 5 runs each:
+
+| | Before | After |
+|---|---|---|
+| After activation, first reading in | 670 KB | 671 KB |
+| After first use: dashboard and process table | 877 KB | 878 KB |
+| After closing it, past the idle delay | 1053 KB | 1045 KB |
+
+From activation to after closing, heap held rises by 374 KB, of which 266 KB is compiled code and bytecode (211 KB, then 477 KB).
+
+What the script cannot see: it runs the Windows path through stand-ins, so the memory of `gpumon.exe`, PowerShell and nvidia-smi is not measured. Neither are the dashboard's webview or VS Code's own processes, and the extension host in VS Code may behave differently from plain Node. Those are measured in a Windows Sandbox with real VS Code.
+
 ## Security notes
 
 The bundled helper runs only when its SHA-256 matches the value recorded in the extension's own compiled code, and only from a folder that holds nothing but `gpumon.exe`. The check runs right before every start, restarts included, and its result is never kept. If it fails, the extension uses the next collector and Show Log says why. This catches a damaged or replaced file, and a file that is not the one this version was released with. It is not a signature: the helper is not code-signed, and a program already running under your account could change the extension itself, including the recorded hash.
@@ -118,3 +160,5 @@ The release packages are built by GitHub Actions (`.github/workflows/ci.yml`), w
 - Each package is then installed into VS Code on its own platform by `node test/smoke/run.js`. It checks that the extension activates with no error, and on Windows that the bundled helper started, reached its second snapshot and sent one with GPU counter data (source `pdh`). The same command runs locally with a package or a folder of packages; it downloads VS Code 1.149.0 (`VSCODE_VERSION` in `test/smoke/run.js`, raised by hand) into `.vscode-test/`, and on Linux it needs a display.
 
 `npm run bench -- out focused 30` measures what the extension costs on Linux or WSL: processes started per minute, CPU of the extension and of the processes it starts, and memory. The other scenarios are `background`, `dashboard` and `hidden-dashboard`.
+
+`npm run soak` replays a simulated day against the built extension and reports what grows or stays held; see Memory over a long day under Performance. It takes about 6 minutes and is not part of `npm test`. `npm run soak -- --variants linux` replays one day (about 1.5 minutes), `--out <file>` saves a run and `--median <files>` prints the median of saved runs. With fewer rounds than the default, the heap is still warming up in the second half of the run, so the heap checks can fail.
