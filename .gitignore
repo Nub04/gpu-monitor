@@ -1,11 +1,5 @@
 node_modules
 out/
 dist/
-build/
-.gradle/
-.idea/
-.intellijPlatform/
-.kotlin/
+bin/
 *.vsix
-hs_err_*.log
-replay_*.log

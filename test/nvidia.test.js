@@ -3,21 +3,21 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { NvidiaSource, mergeNvidia, rowToAdapter } = require('../out/nvidia');
 
-const FULL = '0, NVIDIA GeForce RTX 5060 Laptop GPU, 0, 27, 352, 8151, 55.40, 9.79, [N/A], 180, 405, [N/A], P8, 0x0000000000000404, 0, 0, 3090, 5, 8, 621.47';
+const FULL = '0, NVIDIA GeForce Test GPU, 0, 25, 400, 8000, 50.50, 10.00, [N/A], 200, 400, [N/A], P8, 0x0000000000000404, 0, 0, 3000, 4, 16, 600.00';
 const BASIC = '1, Tesla T4, 12, 1, 100, 15360, 40, 30.1, 70, 585, 5000, [N/A]';
 
 test('parses a full row, including the clock limit bits', () => {
   const nv = new NvidiaSource(() => { });
   assert.equal(nv.parse(FULL), true);
   const [r] = nv.latest(1000);
-  assert.equal(r.name, 'NVIDIA GeForce RTX 5060 Laptop GPU');
-  assert.equal(r.tempC, 55.4);
+  assert.equal(r.name, 'NVIDIA GeForce Test GPU');
+  assert.equal(r.tempC, 50.5);
   assert.equal(r.powerLimitW, null);
   assert.equal(r.fanPct, null);
   assert.equal(r.pstate, 'P8');
   assert.deepEqual(r.limits, ['power cap', 'reliability']);
-  assert.equal(r.pcie, 'Gen5 x8');
-  assert.equal(r.driver, '621.47');
+  assert.equal(r.pcie, 'Gen4 x16');
+  assert.equal(r.driver, '600.00');
 });
 
 test('parses a row of the basic field set and rejects junk', () => {
@@ -49,13 +49,13 @@ test('merges rows into NVIDIA adapters by name and keeps the counter load', () =
   nv.parse(FULL);
   const adapters = [
     { id: 0, name: 'Intel(R) Graphics', vendor: 'intel', integrated: true, util: 3, engines: {}, memUsedMB: null, memTotalMB: null, memSharedMB: 10 },
-    { id: 1, name: 'NVIDIA GeForce RTX 5060 Laptop GPU', vendor: 'nvidia', integrated: false, util: 41, engines: {}, memUsedMB: 1, memTotalMB: 2, memSharedMB: 0 }
+    { id: 1, name: 'NVIDIA GeForce Test GPU', vendor: 'nvidia', integrated: false, util: 41, engines: {}, memUsedMB: 1, memTotalMB: 2, memSharedMB: 0 }
   ];
   mergeNvidia(adapters, nv.latest(1000));
   assert.equal(adapters[0].tempC, undefined);
   assert.equal(adapters[1].util, 41);
   assert.equal(adapters[1].nvmlUtil, 0);
-  assert.equal(adapters[1].memTotalMB, 8151);
+  assert.equal(adapters[1].memTotalMB, 8000);
   assert.equal(adapters[1].nvidia, true);
   const a = rowToAdapter(nv.latest(1000)[0], 5);
   assert.equal(a.id, 5);
@@ -76,8 +76,8 @@ test('reads only plain decimals as numbers', () => {
     assert.strictEqual(read(v), want, JSON.stringify(v));
   }
   const nv = new NvidiaSource(() => { });
-  nv.parse(FULL.replace(', 5, 8, ', ', [N/A], 8, '));
+  nv.parse(FULL.replace(', 4, 16, ', ', [N/A], 16, '));
   assert.equal(nv.latest(1000)[0].pcie, null);
-  nv.parse(FULL.replace(', 5, 8, ', ', 4, [N/A], '));
+  nv.parse(FULL.replace(', 4, 16, ', ', 4, [N/A], '));
   assert.equal(nv.latest(1000)[0].pcie, 'Gen4 x?');
 });
