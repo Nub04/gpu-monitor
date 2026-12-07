@@ -1,5 +1,7 @@
 # GPU Monitor
 
+Source code, releases and issues: [github.com/Nub04/gpu-monitor](https://github.com/Nub04/gpu-monitor)
+
 GPU Monitor shows live load, engine use, VRAM, temperature, power and clocks for integrated and discrete GPUs, and it lists the processes using each GPU by their real program names.
 
 ## What it shows
