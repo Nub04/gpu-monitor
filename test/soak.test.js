@@ -46,3 +46,27 @@ test('every measure has a limit or is marked as not checked, on every day', () =
   }
   assert.ok(limitFor(MEASURES.find(m => m.key === 'heapUsed'), 'linux') > 0, 'heap used is checked');
 });
+
+test('on a system other than Linux the soak stops at once with a plain message', () => {
+  const cp = require('child_process');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-soak-os-'));
+  try {
+    // Loaded before the script: it says the system is Windows, and if the script went on
+    // to start its run anyway (its first step makes a work folder), it ends it there with
+    // code 9, so nothing is replayed.
+    const preload = path.join(dir, 'as-windows.js');
+    fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'win32' });\n"
+      + "require('fs').mkdtempSync = () => { console.error('the soak started'); process.exit(9); };\n");
+    const r = cp.spawnSync(process.execPath, ['-r', preload, path.join(__dirname, '..', 'scripts', 'soak.js')], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 2, r.stderr);
+    assert.match(r.stderr, /npm run soak needs Linux/);
+    assert.match(r.stderr, /\/proc/);
+    assert.doesNotMatch(r.stderr, /    at /, 'a plain message, not a stack trace');
+  }
+  finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

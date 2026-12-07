@@ -74,7 +74,7 @@ Both were already small next to reading the collector's JSON line (about 11 µs 
 
 ### Memory over a long day (0.4.0)
 
-`npm run soak` replays a day of use in rounds and checks that nothing grows with use or stays held after it. It loads the built extension under plain Node with the tests' stand-ins for VS Code and nvidia-smi. It does not run in VS Code and starts no real GPU tool. It replays four days:
+`npm run soak` replays a day of use in rounds and checks that nothing grows with use or stays held after it. It runs on Linux only (WSL2 works): its stand-ins are shell scripts and it reads `/proc`. It loads the built extension under plain Node with the tests' stand-ins for VS Code and nvidia-smi. It does not run in VS Code and starts no real GPU tool. It replays four days:
 
 - `linux`, 200 rounds on the Linux path (nvidia-smi). Each round opens the dashboard, shows its process table, hides it, shows it again and closes it. Rounds also lose and regain focus, change settings, pause and resume, run Restart Collector, end a listed process, and kill nvidia-smi so that it is restarted.
 - `helper`, 200 rounds of the same on the Windows path, with stand-ins for `gpumon.exe`, the helper built on the machine, the PowerShell collector and `wsl.exe`. Rounds also pause on battery and make the bundled helper fail in five ways, so that the next collector takes over.
@@ -112,7 +112,14 @@ Heap held by the extension (heap used after garbage collection, minus the heap b
 
 From activation to after closing, heap held rises by 374 KB, of which 266 KB is compiled code and bytecode (211 KB, then 477 KB).
 
-What the script cannot see: it runs the Windows path through stand-ins, so the memory of `gpumon.exe`, PowerShell and nvidia-smi is not measured. Neither are the dashboard's webview or VS Code's own processes, and the extension host in VS Code may behave differently from plain Node. Those are measured in a Windows Sandbox with real VS Code.
+What the script cannot see: it runs the Windows path through stand-ins, so the memory of `gpumon.exe`, PowerShell and nvidia-smi is not measured. Neither are the dashboard's webview or VS Code's own processes, and the extension host in VS Code may behave differently from plain Node. The collectors were measured once on Windows: in Windows Sandbox with real VS Code 1.149 and the win32-x64 package, on 2026-12-07, one run, at the 2-second interval:
+
+| Collector | Working set | Private memory | Peak working set | Peak private memory | First reading |
+|---|---|---|---|---|---|
+| `gpumon.exe`, after one minute | 3.1 MB | 6.4 MB | 13.2 MB | not recorded | 0.5 s |
+| PowerShell collector | about 98 MB | about 70 MB | 143 MB | 116 MB | 3.1 s |
+
+VS Code's own processes and the dashboard's webview are not in these figures.
 
 ## Security notes
 
@@ -163,4 +170,4 @@ The release packages are built by GitHub Actions (`.github/workflows/ci.yml`), w
 
 `npm run bench -- out focused 30` measures what the extension costs on Linux or WSL: processes started per minute, CPU of the extension and of the processes it starts, and memory. The other scenarios are `background`, `dashboard` and `hidden-dashboard`.
 
-`npm run soak` replays a simulated day against the built extension and reports what grows or stays held; see Memory over a long day under Performance. It takes about 6 minutes and is not part of `npm test`. `npm run soak -- --variants linux` replays one day (about 1.5 minutes), `--out <file>` saves a run and `--median <files>` prints the median of saved runs. With fewer rounds than the default, the heap is still warming up in the second half of the run, so the heap checks can fail.
+`npm run soak` replays a simulated day against the built extension and reports what grows or stays held; see Memory over a long day under Performance. It needs Linux, since its stand-ins are shell scripts and it reads `/proc`; on other systems it stops with a message. It takes about 6 minutes and is not part of `npm test`. `npm run soak -- --variants linux` replays one day (about 1.5 minutes), `--out <file>` saves a run and `--median <files>` prints the median of saved runs. With fewer rounds than the default, the heap is still warming up in the second half of the run, so the heap checks can fail.

@@ -1320,6 +1320,12 @@ async function main() {
     console.log(text);
     return grows ? 1 : 0;
   }
+  if (process.platform !== 'linux') {
+    // The stand-ins for nvidia-smi, gpumon.exe and wsl.exe are shell scripts, and the
+    // processes left behind are counted from /proc.
+    console.error(`npm run soak needs Linux: it starts shell-script stand-ins (#!/bin/sh, #!/bin/bash) and reads /proc. This is ${process.platform}.`);
+    return 2;
+  }
   if (!fs.existsSync(path.join(OUT, 'extension.js'))) {
     throw new Error('out/ has no build: run npm run compile first');
   }
