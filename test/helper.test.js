@@ -540,6 +540,20 @@ test('the PowerShell collector gets no second limit, since its counter query can
   t.svc.dispose();
 });
 
+test('leaving pause starts both failure counts from zero', () => {
+  const mod = service();
+  const svc = new mod.GpuService(stub.context(tmp()));
+  services.push(svc);
+  svc.start = () => { };
+  svc.setMode('paused');
+  svc.failures = 3;
+  svc.earlyEnds = 1;
+  svc.setMode('normal');
+  assert.equal(svc.failures, 0);
+  assert.equal(svc.earlyEnds, 0, 'one more early end must not switch to PowerShell at once');
+  svc.dispose();
+});
+
 test('the limit ends only a collector that has sent no snapshot', async () => {
   const t = make(RUNS);
   t.svc.backend = 'legacy';

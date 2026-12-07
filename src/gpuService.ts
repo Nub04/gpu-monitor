@@ -381,6 +381,7 @@ export class GpuService implements vscode.Disposable {
     }
     else if (previous === 'paused' || !this.child && !this.pollTimer) {
       this.failures = 0;
+      this.earlyEnds = 0;
       this.start();
     }
     else {
