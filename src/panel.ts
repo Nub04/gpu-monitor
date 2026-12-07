@@ -70,6 +70,12 @@ export class GpuDashboardPanel {
   private opts: PanelOptions;
   static record(snap: Snapshot): void {
     const h = GpuDashboardPanel.history;
+    // Without counter readings there is no load. The history is dropped, so that a graph
+    // after readings return does not join old and new points across the gap.
+    if (snap.noCounters) {
+      h.clear();
+      return;
+    }
     const stamp = ++GpuDashboardPanel.stamp;
     for (const a of snap.adapters) {
       let ring = h.get(a.id);
@@ -309,6 +315,8 @@ function html(): string {
     const c = card(a);
     let h = hist.get(a.id);
     if (!h) { h = []; hist.set(a.id, h); }
+    // As the extension does: no graph without counter readings, and none kept for later.
+    if (last && last.noCounters) h.length = 0;
     if (isNum(a.util) && !replay) { h.push(pct(a.util)); if (h.length > MAXH) h.shift(); }
     c.name.textContent = a.name;
     c.t1.textContent = a.integrated ? 'integrated' : 'discrete';

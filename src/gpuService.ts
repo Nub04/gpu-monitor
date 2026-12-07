@@ -304,8 +304,6 @@ export class GpuService implements vscode.Disposable {
    * or the collector is restarted by hand.
    */
   private noCounters = false;
-  /** Whether that has been logged since the last restart by hand. */
-  private noCountersSaid = false;
   /** The pinned SHA-256 of each bundled helper. A field, so that tests can pin their own. */
   private hashes: Readonly<Record<string, string>> = HELPER_SHA256;
   /**
@@ -448,7 +446,6 @@ export class GpuService implements vscode.Disposable {
     this.bundledFailed = undefined;
     this.refusedCode = undefined;
     this.noCounters = false;
-    this.noCountersSaid = false;
     if (process.platform === 'win32' && this.backend === 'legacy') {
       this.backend = 'native';
     }
@@ -997,8 +994,8 @@ export class GpuService implements vscode.Disposable {
     let first = false;
     // Set at the second snapshot: the first has no counter data yet (see below).
     let working = false;
-    // Set when a later line from the helper had no counter data either.
-    let counterFree = false;
+    // When a later line from the helper had no counter data either, on this.clock().
+    let counterFreeAt = 0;
     let rl: readline.Interface | undefined;
     let limit: ReturnType<typeof setTimeout> | undefined;
     let over = false;
@@ -1027,7 +1024,9 @@ export class GpuService implements vscode.Disposable {
           arm(ms, end, kind, true);
           return;
         }
-        if (end.why === 'stalled' && counterFree) {
+        // Kept only while it is still sending: one that sent a counter-free line and then
+        // nothing for extraMs has hung, and is ended as before.
+        if (end.why === 'stalled' && counterFreeAt && this.clock() - counterFreeAt <= extraMs) {
           keepWithoutCounters();
           return;
         }
@@ -1046,10 +1045,23 @@ export class GpuService implements vscode.Disposable {
       working = true;
       this.failures = 0;
       this.earlyEnds = 0;
+      if (this.noCounters) {
+        // Carried over from the helper before this one, which already said so.
+        return;
+      }
       this.noCounters = true;
-      if (!this.noCountersSaid) {
-        this.noCountersSaid = true;
-        this.log(`${what} runs, but Windows' GPU performance counters could not be read (no counter reading within ${Math.round(readingMs / 1000)} s of its start): load, per-process figures and memory use are not available. The GPU list and each GPU's power state are. Restart Collector tries again.`);
+      this.log(`${what} runs, but Windows' GPU performance counters could not be read (no counter reading within ${Math.round((this.clock() - spawnedAt) / 1000)} s of its start): load, per-process figures and memory use are not available. The GPU list and each GPU's power state are. Restart Collector tries again.`);
+      // nvidia-smi may still run from a helper before this one. Nothing is merged from it
+      // in this state, so it is stopped; the NVIDIA rules start it again once counter
+      // readings return.
+      if (this.nv.isRunning) {
+        this.nv.stop();
+        this.nv.clear();
+      }
+      // The tooltip and the dashboard learn it now, not at the next snapshot, which can
+      // be up to an interval away.
+      if (this.last && this.backend === 'native') {
+        this.publish({ ...this.last, noCounters: true });
       }
     };
     // A process that could not be created reports 'error' and never 'exit'.
@@ -1131,7 +1143,7 @@ export class GpuService implements vscode.Disposable {
         // The helper prints every line counter-free when its GPU counters could not be
         // opened (gpumon.cs: HasCounters). Such a line is not a counter reading, so the
         // second limit still runs; see keepWithoutCounters.
-        counterFree = true;
+        counterFreeAt = this.clock();
       }
       else {
         if (this.noCounters) {

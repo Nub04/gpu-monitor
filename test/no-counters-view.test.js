@@ -13,11 +13,13 @@ const { extension, OUT } = require('./support/load');
 const adapter = { id: 0, name: 'Example GPU', vendor: 'intel', integrated: true, util: null, engines: {}, power: 'D0' };
 const snap = (more) => ({ ts: 1, platform: 'windows', collector: 'native', source: 'dxgi', adapters: [{ ...adapter }], processes: [], ...more });
 
-test('the tooltip says that load is not available and why', () => {
+test('the tooltip says that load is not available, and why once for all GPUs', () => {
   const { ext } = extension();
-  const tip = ext.tooltipText(snap({ noCounters: true }));
-  assert.match(tip, /Load: not available/);
-  assert.match(tip, /Windows' GPU performance counters could not be read/);
+  const two = snap({ noCounters: true });
+  two.adapters.push({ ...adapter, id: 1, name: 'Example GPU 2', vendor: 'nvidia', integrated: false });
+  const tip = ext.tooltipText(two);
+  assert.equal(tip.match(/- Load: not available\n/g).length, 2);
+  assert.equal(tip.match(/Windows' GPU performance counters could not be read/g).length, 1);
   assert.doesNotMatch(tip, /Load: n\/a/);
 });
 
@@ -80,11 +82,26 @@ test('the dashboard says that load is not available and why, not "Waiting for co
   d.panel.dispose();
 });
 
-test('the message replaces a graph left from earlier counter readings', () => {
+const host = (d, id) => (d.mod.GpuDashboardPanel.historyEntries().find(e => e[0] === id) ?? [id, []])[1];
+const reading = (util) => ({ ...snap({}), source: 'pdh', adapters: [{ ...adapter, util }] });
+
+test('the message replaces a graph left from earlier counter readings, which is dropped', () => {
   const d = dashboard();
-  live(d, { ...snap({}), source: 'pdh', adapters: [{ ...adapter, util: 20 }] });
+  live(d, reading(20));
+  live(d, reading(30));
   live(d, snap({ noCounters: true }));
   assert.match(d.view.card(0).stats, /Load not available/);
+  assert.deepStrictEqual(d.view.card(0).points, []);
+  assert.deepStrictEqual(host(d, 0), []);
+  // Shown again: the replay draws no graph either.
+  const again = attach(d.panel);
+  assert.match(again.view.card(0).stats, /Load not available/);
+  assert.deepStrictEqual(again.view.card(0).points, []);
+  // Readings come back: the graph starts again from them, not joined to the old ones.
+  live(d, reading(70));
+  again.pump();
+  assert.deepStrictEqual(host(d, 0), [70]);
+  assert.match(d.view.card(0).stats, /\(last 1 samples\)$/);
   d.panel.dispose();
 });
 

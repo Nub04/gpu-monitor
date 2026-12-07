@@ -1158,8 +1158,9 @@ const GPU_PDH = JSON.stringify({ ts: 2, platform: 'windows', source: 'pdh', samp
   adapters: [{ id: 0, name: 'Example GPU', vendor: 'intel', integrated: true, luid: '0x1', util: 12, engines: { '3D': 12 } }] }) + '\n';
 
 // A helper whose GPU counters could not be opened prints every line with source 'dxgi'.
-function dxgiForever(child, line = GPU_DXGI) {
-  const timer = setInterval(() => child.stdout.write(line), 20);
+function dxgiForever(child, line = GPU_DXGI, every = 20) {
+  setImmediate(() => child.stdout.write(line));
+  const timer = setInterval(() => child.stdout.write(line), every);
   const kill = child.kill;
   child.kill = () => {
     clearInterval(timer);
@@ -1174,14 +1175,14 @@ const NO_COUNTERS_SAID = /Windows' GPU performance counters could not be read/;
  * refusedSetup() with a bundled helper that prints counter-free lines for ever. The
  * second limit is 300 ms + 300 ms from the start. Returns the helpers started so far.
  */
-function noCountersSetup(line) {
+function noCountersSetup(line, every) {
   const t = refusedSetup();
   t.svc.conf = { ...t.svc.conf, interval: 50 };
   t.svc.counterReadingMs = 300;
   t.svc.firstSnapshotMs = { helper: 300, powershell: 60000 };
   const helpers = [];
   const undo = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => {
-    const c = dxgiForever(fakeChild(), line);
+    const c = dxgiForever(fakeChild(), line, every);
     helpers.push(c);
     return c;
   });
@@ -1194,7 +1195,7 @@ test('a helper that sends only counter-free snapshots past the second limit keep
     await t.svc.startWindows(t.svc.epoch);
     assert.ok(await until(() => t.snaps.length >= 3), t.log().join('\n'));
     // Before the limit the state is not known yet.
-    assert.ok(t.snaps.every(s => !s.noCounters));
+    assert.ok(t.snaps.slice(0, 3).every(s => !s.noCounters));
     assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
     const at = t.snaps.length;
     // Well past the limit: nothing else happens.
@@ -1210,6 +1211,7 @@ test('a helper that sends only counter-free snapshots past the second limit keep
     assert.match(line, /bundled helper runs/);
     assert.match(line, /load, per-process figures and memory use are not available/);
     assert.match(line, /GPU list and each GPU's power state are/);
+    assert.match(line, /no counter reading within \d+ s of its start/);
     // Every snapshot from then on carries the state, with no load made up.
     const after = t.snaps.slice(at);
     assert.ok(after.length >= 10, `${after.length} snapshots`);
@@ -1315,3 +1317,146 @@ for (const power of ['D3', 'D0']) {
     }
   });
 }
+
+test('no counters: the tooltip and dashboard learn the state at once, not one sample later', async () => {
+  // A line every 400 ms; the limit is 1300 ms from the start, 100 ms after the fourth
+  // line and 300 ms before the fifth.
+  const t = noCountersSetup(GPU_DXGI, 400);
+  t.svc.counterReadingMs = 1000;
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    const last = t.snaps[t.snaps.length - 1];
+    assert.strictEqual(last.noCounters, true, 'published with the state when it was set');
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: the state said again after it cleared and came back', async () => {
+  const t = noCountersSetup();
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    const h = t.helpers[0];
+    h.kill();
+    h.stdout.write(GPU_PDH);
+    assert.ok(await until(() => t.count(/GPU counter readings arrived/) === 1), t.log().join('\n'));
+    // The helper exits; the one started after it has no counters again.
+    h.emit('exit', 0);
+    assert.ok(await until(() => t.helpers.length === 2, 6000), t.log().join('\n'));
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 2, 5000), t.log().join('\n'));
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: the state is carried through an automatic restart, and the bundled helper is not marked failed', async () => {
+  const t = noCountersSetup();
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    t.helpers[0].kill();
+    t.helpers[0].emit('exit', 0);
+    assert.ok(t.count(/bundled helper exited \(code 0\); restarting in 3 s/) === 1, t.log().join('\n'));
+    assert.equal(t.svc.bundledFailed, undefined);
+    assert.ok(await until(() => t.helpers.length === 2, 6000), t.log().join('\n'));
+    const at = t.snaps.length;
+    assert.ok(await until(() => t.snaps.length >= at + 3), t.log().join('\n'));
+    assert.ok(t.snaps.slice(at).every(s => s.noCounters === true));
+    await sleep(1000);
+    assert.equal(t.count(NO_COUNTERS_SAID), 1, 'not said again while it holds');
+    assert.equal(t.helpers[1].killed, 0);
+    assert.equal(t.count(/PowerShell collector started/), 0, t.log().join('\n'));
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+for (const how of ['stop', 'dispose']) {
+  test(`no counters: after ${how}() nothing is logged or started`, async () => {
+    const t = noCountersSetup();
+    try {
+      await t.svc.startWindows(t.svc.epoch);
+      assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+      t.svc[how]();
+      const lines = t.log().length;
+      await sleep(1500);
+      assert.deepStrictEqual(t.log().slice(lines), []);
+      assert.equal(t.helpers.length, 1);
+      assert.ok(t.helpers[0].killed >= 1);
+    }
+    finally {
+      t.undo();
+      t.svc.dispose();
+    }
+  });
+}
+
+test('no counters: a helper that sent one more counter-free line and then nothing is ended at the limit, as before', async () => {
+  const t = noCountersSetup();
+  const hung = fakeChild();
+  // The second limit is 600 ms from the start; the last line is about 600 ms old by then,
+  // twice the 300 ms a running helper may be quiet.
+  t.svc.watch(hung, t.svc.epoch, 'bundled helper', 300);
+  hung.stdout.write(GPU_DXGI);
+  hung.stdout.write(GPU_DXGI);
+  try {
+    assert.ok(await until(() => t.count(/bundled helper sent no counter reading within 600 ms and was ended/) === 1, 3000), t.log().join('\n'));
+    assert.equal(hung.killed, 1);
+    assert.equal(t.count(NO_COUNTERS_SAID), 0);
+    assert.ok(t.snaps.slice(0, 2).every(s => !s.noCounters));
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: nvidia-smi left running from before is stopped when the state begins', async () => {
+  const t = noCountersSetup();
+  let running = true;
+  let stops = 0;
+  Object.defineProperty(t.svc.nv, 'isRunning', { get: () => running, configurable: true });
+  t.svc.nv.stop = () => { stops++; running = false; };
+  t.svc.nv.start = () => { running = true; };
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    assert.equal(stops, 1);
+    assert.equal(running, false);
+    await sleep(500);
+    assert.equal(running, false, 'not started again without counter readings');
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: the log gives the time since the helper started, also after a late limit', async () => {
+  const t = noCountersSetup();
+  const { performance } = require('perf_hooks');
+  let slept = 0;
+  t.svc.clock = () => performance.now() + slept;
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.snaps.length >= 3), t.log().join('\n'));
+    // A 10 s sleep before the limit: it fires late and waits once more.
+    slept = 10000;
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    assert.equal(t.count(/counter-reading limit fired 10 s late/), 1, t.log().join('\n'));
+    const line = t.log().find(l => NO_COUNTERS_SAID.test(l));
+    assert.match(line, /no counter reading within 1[01] s of its start/);
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});

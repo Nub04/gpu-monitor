@@ -98,7 +98,7 @@ export function tooltipText(snap: Snapshot): string {
   for (const a of snap.adapters) {
     t += `**${md(a.name)}** (${a.integrated ? 'integrated' : 'discrete'})\n\n`;
     const rows = [`Load: ${isNum(a.util) ? a.util.toFixed(1) + '%'
-      : snap.noCounters ? "not available: Windows' GPU performance counters could not be read" : 'n/a'}`];
+      : snap.noCounters ? 'not available' : 'n/a'}`];
     if (isNum(a.memUsedMB)) {
       rows.push(`VRAM: ${a.memUsedMB} MB${a.memTotalMB ? ` / ${a.memTotalMB} MB` : ''}`);
     }
@@ -127,6 +127,9 @@ export function tooltipText(snap: Snapshot): string {
       rows.push('Idle. Sensors are paused so that it can go to sleep.');
     }
     t += rows.map(r => `- ${r}`).join('\n') + '\n\n';
+  }
+  if (snap.noCounters) {
+    t += "_Load, per-process figures and memory use are not available: Windows' GPU performance counters could not be read. Restart Collector tries again._\n\n";
   }
   const top = (snap.processes ?? []).filter(p => p.util! > 0.5).slice(0, 3);
   if (top.length) {
