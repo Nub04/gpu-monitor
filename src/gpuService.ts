@@ -1049,9 +1049,14 @@ export class GpuService implements vscode.Disposable {
         try { child.kill(); } catch { /* gone */ }
       }, ms);
     };
-    // One more window for a line; a helper that sends none in it has hung. A window that
-    // ends more than LIMIT_LATE_MS late (the computer slept) starts another.
+    // One more window for a line; a helper that sends none in it has hung. The helper is
+    // asked for a sample first (gpumon.cs: "sample" wakes its wait and it samples at most
+    // 250 ms after its last line), so the answer does not depend on what the interval was
+    // before or whether the computer slept: a helper that is alive answers within the
+    // window, which is at least counterReadingMs. A window that ends more than
+    // LIMIT_LATE_MS late (the computer slept) starts another.
     const awaitLine = (since: number) => {
+      try { child.stdin?.write('sample\n'); } catch { /* gone */ }
       const ms = windowMs();
       const due = this.clock() + ms;
       limit = setTimeout(() => {

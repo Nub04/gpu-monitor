@@ -1402,6 +1402,10 @@ for (const how of ['stop', 'dispose']) {
 test('no counters: a helper that sent one more counter-free line and then nothing is ended one window after the limit', async () => {
   const t = noCountersSetup();
   const hung = fakeChild();
+  const { PassThrough } = require('stream');
+  hung.stdin = new PassThrough();
+  let asked = '';
+  hung.stdin.on('data', d => { asked += d; });
   // The second limit is 600 ms from the start. The last line is then about 600 ms old,
   // more than the 300 ms window, so the helper gets one more window and is ended at
   // about 900 ms.
@@ -1415,6 +1419,7 @@ test('no counters: a helper that sent one more counter-free line and then nothin
     const ms = +/within (\d+) ms and was ended/.exec(t.log().find(l => /and was ended/.test(l)))[1];
     assert.ok(ms >= 880 && ms < 2000, `${ms} ms`);
     assert.equal(hung.killed, 1);
+    assert.match(asked, /^sample$/m, 'asked for a sample, and none came');
     assert.equal(t.count(NO_COUNTERS_SAID), 0);
     assert.ok(t.snaps.slice(0, 2).every(s => !s.noCounters));
   }
@@ -1599,4 +1604,97 @@ test('a helper ended after a late limit reports the time it really waited', asyn
   assert.equal(t.count(/counter-reading limit fired 10 s late/), 1, t.log().join('\n'));
   assert.match(t.log().find(l => /sent no counter reading within/.test(l)), /within 10 s and was ended/);
   t.svc.dispose();
+});
+
+/**
+ * A stand-in that samples as gpumon.cs's loop does in the respect that matters here: a
+ * new `interval` does not cut a pending wait short, while `sample` (when answered) gives
+ * a line at once. From hangAt ms it sends nothing, as a hung helper.
+ */
+function helperLike(c, startMs, { answersSample = true, silentFrom = Infinity, silentUntil = Infinity } = {}) {
+  const { PassThrough } = require('stream');
+  c.stdin = new PassThrough();
+  const t0 = Date.now();
+  let iv = startMs;
+  let timer;
+  const quiet = () => Date.now() - t0 >= silentFrom && Date.now() - t0 < silentUntil;
+  const write = () => { if (!quiet()) c.stdout.write(GPU_DXGI); };
+  c.stdin.on('data', d => {
+    for (const l of String(d).split('\n')) {
+      const m = /^interval (\d+)/.exec(l);
+      if (m) iv = +m[1];
+      if (l === 'sample' && answersSample) setImmediate(() => c.stdout.write(GPU_DXGI));
+    }
+  });
+  setImmediate(() => c.stdout.write(GPU_DXGI));
+  const loop = () => { write(); timer = setTimeout(loop, iv); };
+  timer = setTimeout(loop, Math.min(iv, 20));
+  const kill = c.kill;
+  c.kill = () => { clearTimeout(timer); kill(); };
+  return c;
+}
+
+/** noCountersSetup with helperLike stand-ins. */
+function likeSetup(opts) {
+  const t = refusedSetup();
+  t.svc.conf = { ...t.svc.conf, interval: 50 };
+  t.svc.counterReadingMs = 300;
+  t.svc.firstSnapshotMs = { helper: 300, powershell: 60000 };
+  const helpers = [];
+  const undo = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => {
+    const c = helperLike(fakeChild(), t.svc.intervalMs, opts);
+    helpers.push(c);
+    return c;
+  });
+  return { ...t, helpers, undo };
+}
+
+test('no counters: a helper whose interval went up and came back down before the limit is kept', async () => {
+  // Focused at 50 ms, in the background from 100 ms (3 s interval), focused again at 450 ms.
+  // The helper's wait for the 3 s interval is still pending at the limit (600 ms), and the
+  // window there is 300 ms again: it is asked for a sample and answers.
+  const t = likeSetup();
+  t.svc.conf = { ...t.svc.conf, slowInterval: 3000 };
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    await sleep(100);
+    t.svc.setMode('slow');
+    await sleep(350);
+    t.svc.setMode('normal');
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1 || t.count(/was ended/) > 0, 5000), t.log().join('\n'));
+    await sleep(1000);
+    assert.equal(t.count(/was ended/), 0, t.log().join('\n'));
+    assert.equal(t.count(NO_COUNTERS_SAID), 1);
+    assert.equal(t.helpers.length, 1);
+    assert.equal(t.helpers[0].killed, 0);
+    assert.strictEqual(t.svc.noCounters, true);
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: after a late limit, a helper silent since the sleep is asked for a sample and kept', async () => {
+  // Lines stop at 300 ms; the clock jumps 10 s at 400 ms, so the limit (600 ms) fires late
+  // and waits once more. The last line is then about 10 s old, the extra window starts,
+  // and the helper, still in its wait, answers the sample.
+  const { performance } = require('perf_hooks');
+  const t = likeSetup({ silentFrom: 300 });
+  let slept = 0;
+  t.svc.clock = () => performance.now() + slept;
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    await sleep(400);
+    slept = 10000;
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1 || t.count(/was ended/) > 0, 5000), t.log().join('\n'));
+    assert.equal(t.count(/counter-reading limit fired 10 s late/), 1, t.log().join('\n'));
+    await sleep(500);
+    assert.equal(t.count(/was ended/), 0, t.log().join('\n'));
+    assert.equal(t.helpers[0].killed, 0);
+  }
+  finally {
+    t.undo();
+    t.svc.dispose();
+  }
 });
