@@ -540,6 +540,31 @@ test('the PowerShell collector gets no second limit, since its counter query can
   t.svc.dispose();
 });
 
+test('the second limit is two sampling intervals when that is longer than counterReadingMs', async () => {
+  const t = limited('built');
+  // Two intervals of 300 ms are longer than counterReadingMs (100 ms): the second limit
+  // is 100 + 600 ms from the start.
+  t.svc.conf = { ...t.svc.conf, interval: 300 };
+  const what = 'helper built on this machine';
+  // A second snapshot 350 ms after the first, past 100 + counterReadingMs, is in time.
+  const slow = fakeChild();
+  t.svc.watch(slow, t.svc.epoch, what, 100);
+  slow.stdout.write(DXGI);
+  await sleep(350);
+  slow.stdout.write(PDH);
+  await sleep(50);
+  assert.equal(t.count(/sent no/), 0, t.log().join('\n'));
+  assert.equal(slow.killed, 0);
+  t.svc.stop();
+  // One that sends nothing more is ended at 700 ms.
+  const hung = fakeChild();
+  t.svc.watch(hung, t.svc.epoch, what, 100);
+  hung.stdout.write(DXGI);
+  assert.ok(await until(() => t.count(/helper built on this machine sent no counter reading within 700 ms and was ended/) === 1), t.log().join('\n'));
+  assert.equal(hung.killed, 1);
+  t.svc.dispose();
+});
+
 test('leaving pause starts both failure counts from zero', () => {
   const mod = service();
   const svc = new mod.GpuService(stub.context(tmp()));
