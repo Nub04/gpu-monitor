@@ -333,6 +333,13 @@ test('order: a bundled helper that sends nothing is ended at its limit and count
   const t = make(SILENT);
   // Short limits stand in for 30 s and 120 s; the PowerShell one must not apply here.
   t.svc.firstSnapshotMs = { helper: 200, powershell: 60000 };
+  // The built helper that follows gets the full limit, so a slow start on a loaded
+  // machine cannot end it too.
+  const ensure = t.svc.ensureCollector;
+  t.svc.ensureCollector = async () => {
+    t.svc.firstSnapshotMs = { helper: 30000, powershell: 60000 };
+    return ensure();
+  };
   await t.svc.startWindows(t.svc.epoch);
   assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
   assert.equal(t.count(/bundled helper sent no snapshot within 200 ms and was ended; it is not tried again until the collector is restarted/), 1);
@@ -378,14 +385,36 @@ test('a PowerShell collector that sends nothing is ended at its own limit and st
   t.svc.dispose();
 });
 
-test('a helper whose first snapshot comes in time is not ended', { skip: !linux }, async () => {
+/** A collector process that sends only what the test writes to its stdout. */
+function fakeChild() {
+  const { EventEmitter } = require('events');
+  const { PassThrough } = require('stream');
+  const child = new EventEmitter();
+  child.pid = 99999;
+  child.stdout = new PassThrough();
+  child.killed = 0;
+  child.kill = () => { child.killed++; };
+  return child;
+}
+
+test('the limit ends only a collector that has sent no snapshot', async () => {
   const t = make(RUNS);
-  t.svc.firstSnapshotMs = { helper: 200, powershell: 200 };
-  await t.svc.startWindows(t.svc.epoch);
-  assert.ok(await until(() => t.snaps.length >= 2));
-  await sleep(400);
+  t.svc.backend = 'legacy';
+  // One that sends its first snapshot at once is left running past its limit.
+  const quick = fakeChild();
+  t.svc.watch(quick, t.svc.epoch, 'PowerShell collector', 50);
+  quick.stdout.write(JSON.stringify({ ts: 1, platform: 'windows', adapters: [], processes: [] }) + '\n');
+  await sleep(150);
   assert.equal(t.count(/sent no snapshot/), 0, t.log().join('\n'));
-  assert.equal(t.svc.child.spawnfile, t.p.exe);
+  assert.equal(quick.killed, 0);
+  assert.strictEqual(t.svc.child, quick);
+  t.svc.stop();
+  // One that sends nothing is ended at its limit.
+  const silent = fakeChild();
+  t.svc.watch(silent, t.svc.epoch, 'PowerShell collector', 50);
+  assert.ok(await until(() => t.count(/PowerShell collector sent no snapshot within 50 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+  assert.equal(silent.killed, 1);
+  assert.equal(t.svc.child, undefined);
   t.svc.dispose();
 });
 

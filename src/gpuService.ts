@@ -190,9 +190,10 @@ export class GpuService implements vscode.Disposable {
   /** Why the bundled helper is not in use, for Show Log. */
   private bundledSkip: string | undefined;
   /**
-   * Set when the bundled helper could not be started or exited before its first reading
-   * (blocked by Smart App Control or AppLocker, say). It is then not tried again until
-   * the collector is restarted by hand, so a blocked helper cannot cause a restart loop.
+   * Set when the bundled helper could not be started (blocked by Smart App Control or
+   * AppLocker, say), or ended before its first counter reading: it exited, or it sent
+   * nothing within its limit. It is then not tried again until the collector is
+   * restarted by hand, so a helper that does not work cannot cause a restart loop.
    */
   private bundledFailed: string | undefined;
   /** The pinned SHA-256 of each bundled helper. A field, so that tests can pin their own. */
