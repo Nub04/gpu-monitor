@@ -33,10 +33,14 @@ function tree(files) {
   return dir;
 }
 
-/** Run the script on a folder, writing the table next to it. */
-function run(dir) {
+/**
+ * Run the script on a folder, writing the table next to it. `args` replaces the
+ * argument list; DIR and OUT in it stand for the folder and the output file.
+ */
+function run(dir, args = ['DIR', 'OUT']) {
   const out = path.join(dir, 'helperHashes.ts');
-  const r = cp.spawnSync(process.execPath, [SCRIPT, dir, out], { encoding: 'utf8' });
+  const argv = args.map(a => a === 'DIR' ? dir : a === 'OUT' ? out : a);
+  const r = cp.spawnSync(process.execPath, [SCRIPT, ...argv], { encoding: 'utf8' });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, out, text: fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : null };
 }
 
@@ -97,4 +101,39 @@ test('says how to use it when the folder is missing', () => {
   const r = cp.spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8' });
   assert.equal(r.status, 2);
   assert.match(r.stderr, /usage/i);
+});
+
+test('--require: a release fails, and writes nothing, when a helper it needs is missing', () => {
+  const both = { 'bin/win-x64/gpumon.exe': 'x64 helper', 'bin/win-arm64/gpumon.exe': 'arm64 helper' };
+  // Before or after the folder and output file.
+  for (const args of [['--require', 'win-x64,win-arm64', 'DIR', 'OUT'], ['DIR', 'OUT', '--require', 'win-x64,win-arm64'], ['DIR', 'OUT', '--require=win-x64,win-arm64']]) {
+    const r = run(tree(both), args);
+    assert.equal(r.status, 0, `${args.join(' ')}: ${r.stderr}`);
+    assert.deepStrictEqual(entries(r.text), { 'win-arm64': sha('arm64 helper'), 'win-x64': sha('x64 helper') });
+  }
+  const one = run(tree({ 'bin/win-x64/gpumon.exe': 'x64 helper' }), ['DIR', 'OUT', '--require', 'win-x64,win-arm64']);
+  assert.equal(one.status, 1, one.stdout);
+  assert.equal(one.text, null, 'nothing is written');
+  assert.match(one.stderr, /win-arm64/);
+  // The wrong folder: no bin at all.
+  const none = run(tree({}), ['DIR', 'OUT', '--require', 'win-x64']);
+  assert.equal(none.status, 1, none.stdout);
+  assert.equal(none.text, null, 'nothing is written');
+  assert.match(none.stderr, /win-x64/);
+  // A package for one CPU needs only its own helper.
+  const x64 = run(tree({ 'bin/win-x64/gpumon.exe': 'x64 helper' }), ['DIR', 'OUT', '--require', 'win-x64']);
+  assert.equal(x64.status, 0, x64.stderr);
+  assert.deepStrictEqual(entries(x64.text), { 'win-x64': sha('x64 helper') });
+});
+
+test('--require must name known rids', () => {
+  for (const value of ['', 'win-x86', 'win-x64,', 'linux-x64']) {
+    const r = run(tree({ 'bin/win-x64/gpumon.exe': 'x64 helper' }), ['DIR', 'OUT', '--require', value]);
+    assert.equal(r.status, 2, `${JSON.stringify(value)}: ${r.stdout}`);
+    assert.equal(r.text, null, 'nothing is written');
+    assert.match(r.stderr, /usage|--require/i);
+  }
+  const bare = run(tree({ 'bin/win-x64/gpumon.exe': 'x64 helper' }), ['DIR', 'OUT', '--require']);
+  assert.equal(bare.status, 2);
+  assert.equal(bare.text, null);
 });

@@ -96,6 +96,6 @@ npm test          # compiles, then runs the tests with node --test
 npx @vscode/vsce package --no-dependencies
 ```
 
-A build from source carries no bundled helper. `src/helperHashes.ts` is empty in git, so on Windows such a build builds the helper on your machine, as before 0.4.0. A release build puts each helper at `bin/<rid>/gpumon.exe` and runs `node scripts/write-helper-hashes.js .` before it compiles, which records their SHA-256 in `src/helperHashes.ts`.
+A build from source carries no bundled helper. `src/helperHashes.ts` is empty in git, so on Windows such a build builds the helper on your machine, as before 0.4.0. A release build puts each helper at `bin/<rid>/gpumon.exe` and runs `node scripts/write-helper-hashes.js --require win-x64,win-arm64 .` before it compiles, which records their SHA-256 in `src/helperHashes.ts`. With `--require`, the script stops and writes nothing if one of the named helpers is missing.
 
 `npm run bench -- out focused 30` measures what the extension costs on Linux or WSL: processes started per minute, CPU of the extension and of the processes it starts, and memory. The other scenarios are `background`, `dashboard` and `hidden-dashboard`.

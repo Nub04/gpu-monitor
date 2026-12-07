@@ -2,14 +2,16 @@
 'use strict';
 // Pins the SHA-256 of each bundled helper into src/helperHashes.ts.
 //
-//   node scripts/write-helper-hashes.js <dir-with-bin> [output-file]
+//   node scripts/write-helper-hashes.js [--require <rid>[,<rid>]] <dir-with-bin> [output-file]
 //
 // Reads <dir-with-bin>/bin/<rid>/gpumon.exe for each rid present (win-x64, win-arm64) and
 // rewrites the output file (default: src/helperHashes.ts next to this script) with their
-// hashes, then prints them. A release build runs it before compiling. Each bin/<rid>
-// folder must hold gpumon.exe and nothing else, since the extension refuses a helper
-// folder with anything else in it. With no bin folder the table is written empty.
-// Plain Node, no dependencies.
+// hashes, then prints them. A release build runs it before compiling, with --require
+// naming every helper the package must carry: if one is missing, it fails and writes
+// nothing, so a wrong folder cannot give a package whose helper never runs. Each
+// bin/<rid> folder must hold gpumon.exe and nothing else, since the extension refuses a
+// helper folder with anything else in it. Without --require and with no bin folder the
+// table is written empty, as in git. Plain Node, no dependencies.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -58,21 +60,54 @@ function render(hashes) {
   return `${HEADER}export const HELPER_SHA256: Readonly<Record<string, string>> = ${body};\n`;
 }
 
+const USAGE = 'usage: node scripts/write-helper-hashes.js [--require <rid>[,<rid>]] <dir-with-bin> [output-file]\n'
+  + `  --require  the helpers the package must carry, from: ${RIDS.join(', ')}\n`;
+
+/** The folder, output file and required rids from the command line, or null if it is wrong. */
+function parse(argv) {
+  const rest = [];
+  let require = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--require' || a.startsWith('--require=')) {
+      const value = a === '--require' ? argv[++i] : a.slice('--require='.length);
+      const rids = (value ?? '').split(',');
+      if (!value || rids.some(r => !RIDS.includes(r))) {
+        return null;
+      }
+      require = rids;
+    }
+    else if (a.startsWith('--')) {
+      return null;
+    }
+    else {
+      rest.push(a);
+    }
+  }
+  const [dir, out = path.join(__dirname, '..', 'src', 'helperHashes.ts')] = rest;
+  return dir && rest.length <= 2 ? { dir, out, require } : null;
+}
+
 function main(argv) {
-  const [dir, out = path.join(__dirname, '..', 'src', 'helperHashes.ts')] = argv;
-  if (!dir) {
-    process.stderr.write('usage: node scripts/write-helper-hashes.js <dir-with-bin> [output-file]\n');
+  const args = parse(argv);
+  if (!args) {
+    process.stderr.write(USAGE);
     return 2;
   }
   let hashes;
   try {
-    hashes = collect(path.resolve(dir));
+    hashes = collect(path.resolve(args.dir));
   }
   catch (e) {
     process.stderr.write(`${e.message}\n`);
     return 1;
   }
-  fs.writeFileSync(out, render(hashes));
+  const missing = args.require.filter(r => !hashes[r]);
+  if (missing.length) {
+    process.stderr.write(`no bundled helper for ${missing.join(', ')} in ${path.join(path.resolve(args.dir), 'bin')}; nothing written\n`);
+    return 1;
+  }
+  fs.writeFileSync(args.out, render(hashes));
   const keys = Object.keys(hashes).sort();
   process.stdout.write(keys.length ? keys.map(k => `${k} ${hashes[k]}\n`).join('') : 'no bundled helper found; the table is empty\n');
   return 0;
