@@ -89,6 +89,15 @@ export interface Snapshot {
 
 export type Mode = 'normal' | 'slow' | 'paused';
 
+/**
+ * The only environment variables the on-machine build sees, in capitals since Windows
+ * compares them without case. ProgramFiles, ProgramFiles(x86) and the like are let
+ * through by their prefix. OS (Windows_NT) is MSBuild's $(OS) on Windows: without it
+ * the Native AOT targets stop with "Cross-OS native compilation is not supported".
+ */
+const BUILD_ENV = new Set(['SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PATH',
+  'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS']);
+
 interface Conf {
   interval: number;
   slowInterval: number;
@@ -524,15 +533,20 @@ export class GpuService implements vscode.Disposable {
       await fs.promises.writeFile(path.join(work, 'Directory.Build.rsp'), '');
       await fs.promises.writeFile(path.join(work, 'global.json'), '{}\n');
       const out = path.join(work, 'out');
+      const packages = path.join(work, 'packages');
+      // No MSBuild node or compiler server is left running for later builds to reuse.
       const publish = (extra: string[]) => new Promise<string | undefined>(resolve => {
-        cp.execFile(dotnet, ['publish', 'gpumon.csproj', '-c', 'Release', '-r', this.rid(), '-o', out, '--nologo', '-v', 'q', ...extra], { timeout: 900000, windowsHide: true, cwd: work, env: this.buildEnv(), maxBuffer: 8 << 20 }, (e, stdout, stderr) => resolve(e ? `${stdout}\n${stderr}\n${e.message}`.trim().slice(-1200) : undefined));
+        cp.execFile(dotnet, ['publish', 'gpumon.csproj', '-c', 'Release', '-r', this.rid(), '-o', out, '--nologo', '-v', 'q',
+          '-nodeReuse:false', '-p:UseSharedCompilation=false', ...extra],
+        { timeout: 900000, windowsHide: true, cwd: work, env: this.buildEnv(work), maxBuffer: 8 << 20 },
+        (e, stdout, stderr) => resolve(e ? `${stdout}\n${stderr}\n${e.message}`.trim().slice(-1200) : undefined));
       });
       let kind: string | undefined;
       let failure: string | undefined;
       if (this.conf.aot) {
         // Native AOT needs Microsoft's ILCompiler package, which the SDK fetches from
         // nuget.org the first time, and the C++ build tools for linking.
-        await fs.promises.writeFile(path.join(work, 'NuGet.config'), this.nugetConfig(true));
+        await fs.promises.writeFile(path.join(work, 'NuGet.config'), this.nugetConfig(true, packages));
         failure = await publish(['-p:PublishAot=true']);
         if (!failure && fs.existsSync(path.join(out, this.exeName()))) {
           kind = 'Native AOT';
@@ -546,7 +560,7 @@ export class GpuService implements vscode.Disposable {
       }
       if (!kind) {
         // Needs nothing beyond the SDK itself, so it is built with no package source.
-        await fs.promises.writeFile(path.join(work, 'NuGet.config'), this.nugetConfig(false));
+        await fs.promises.writeFile(path.join(work, 'NuGet.config'), this.nugetConfig(false, packages));
         failure = await publish(['-p:PublishAot=false', '--self-contained', 'false']);
         if (failure || !fs.existsSync(path.join(out, this.exeName()))) {
           throw new Error(`the collector could not be built: ${failure ?? 'no output'}`);
@@ -578,10 +592,19 @@ export class GpuService implements vscode.Disposable {
       }
     }
   }
-  private nugetConfig(online: boolean): string {
-    return '<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n    <clear />\n'
+  /**
+   * NuGet settings for the build. Packages are unpacked into a folder inside the work
+   * folder, not into the global packages folder that every other build of this user
+   * shares, and no fallback package folder is used.
+   */
+  private nugetConfig(online: boolean, packages: string): string {
+    const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return '<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n'
+      + `  <config>\n    <add key="globalPackagesFolder" value="${attr(packages)}" />\n  </config>\n`
+      + '  <packageSources>\n    <clear />\n'
       + (online ? '    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />\n' : '')
-      + '  </packageSources>\n  <disabledPackageSources>\n    <clear />\n  </disabledPackageSources>\n</configuration>\n';
+      + '  </packageSources>\n  <fallbackPackageFolders>\n    <clear />\n  </fallbackPackageFolders>\n'
+      + '  <disabledPackageSources>\n    <clear />\n  </disabledPackageSources>\n</configuration>\n';
   }
   /**
    * Remove everything from global storage except the current collector folder: builds
@@ -612,8 +635,25 @@ export class GpuService implements vscode.Disposable {
     }
     return env;
   }
-  private buildEnv(): NodeJS.ProcessEnv {
-    return { ...this.cleanEnv(), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', DOTNET_CLI_UI_LANGUAGE: 'en' };
+  /**
+   * The environment for the build: only the variables on BUILD_ENV. MSBuild turns every
+   * environment variable into a property (DirectoryBuildPropsPath, RestoreSources,
+   * CustomBeforeMicrosoftCommonTargets and many more), so no list of names to remove
+   * could be complete. NuGet's download cache goes into the work folder, so that it is
+   * not shared with other builds of this user.
+   */
+  private buildEnv(work: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      const name = k.toUpperCase();
+      if (v !== undefined && (BUILD_ENV.has(name) || name.startsWith('PROGRAMFILES'))) {
+        env[k] = v;
+      }
+    }
+    return {
+      ...env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', DOTNET_CLI_UI_LANGUAGE: 'en',
+      NUGET_HTTP_CACHE_PATH: path.join(work, 'nuget-http-cache')
+    };
   }
   private spawnNative(exe: string, epoch: number): void {
     const args = ['--interval', String(this.intervalMs), '--rows', String(this.rows)];
