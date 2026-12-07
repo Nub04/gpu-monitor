@@ -244,3 +244,22 @@ test('a collector that has delivered counter snapshots starts from the shortest 
     svc.dispose();
   }
 });
+
+test('macOS: system_profiler and ioreg are run by absolute path, never looked up on PATH', async () => {
+  const { svc } = make();
+  const real = cp.execFile;
+  const commands = [];
+  cp.execFile = (cmd, args, opts, cb) => {
+    commands.push(cmd);
+    setImmediate(cb, new Error('not available here'), '', '');
+  };
+  try {
+    svc.loadMacNames();
+    await svc.collectMac();
+  }
+  finally {
+    cp.execFile = real;
+    svc.dispose();
+  }
+  assert.deepStrictEqual(commands.sort(), ['/usr/sbin/ioreg', '/usr/sbin/system_profiler']);
+});

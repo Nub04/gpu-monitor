@@ -1108,8 +1108,10 @@ export class GpuService implements vscode.Disposable {
     }
     return adapters;
   }
+  // macOS tools are run by absolute path, so a program of the same name earlier on PATH
+  // is never run in their place.
   private loadMacNames(): void {
-    cp.execFile('system_profiler', ['SPDisplaysDataType', '-json'], { timeout: 15000 }, (err, stdout) => {
+    cp.execFile('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json'], { timeout: 15000 }, (err, stdout) => {
       if (err) {
         return;
       }
@@ -1120,7 +1122,7 @@ export class GpuService implements vscode.Disposable {
     });
   }
   private async collectMac(): Promise<Adapter[]> {
-    const out = await this.exec('ioreg', ['-r', '-d', '1', '-c', 'IOAccelerator']);
+    const out = await this.exec('/usr/sbin/ioreg', ['-r', '-d', '1', '-c', 'IOAccelerator']);
     const adapters: Adapter[] = [];
     let i = 0;
     for (const b of out.split('+-o ').slice(1)) {
