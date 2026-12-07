@@ -338,7 +338,7 @@ export function activate(context: vscode.ExtensionContext): void {
       lastText = '';
       lastTip = '';
       statusItem.text = '$(sync~spin) GPU: building collector';
-      statusItem.tooltip = 'GPU Monitor is compiling its collector. This happens once per version and can take a minute or two.';
+      statusItem.tooltip = 'GPU Monitor is building its collector on this machine, since the bundled one cannot be used. This happens once per version and can take a minute or two.';
     }
   };
   const showPaused = (why: string) => {

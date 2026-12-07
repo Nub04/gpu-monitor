@@ -83,7 +83,7 @@ export interface Snapshot {
   procDetail?: boolean;
   /** true on battery, false on AC, null when unknown. */
   onBattery?: boolean | null;
-  /** 'dxgi' for the first, counter-less snapshot of the compiled collector. */
+  /** 'dxgi' for the first, counter-less snapshot of the helper. */
   source?: string;
   sampleMs?: number;
   collector?: string;
@@ -404,12 +404,12 @@ export class GpuService implements vscode.Disposable {
     return this.wsl.kill(distro, pid, start);
   }
   /**
-   * End a process. The compiled collector does it by handle after checking the process
+   * End a process. The helper (gpumon.exe) does it by handle after checking the process
    * creation time from the snapshot, so a PID that has been reused since is refused. On
    * Linux the start time from /proc is compared the same way. The PowerShell fallback
    * has no creation time to compare, so it ends nothing.
    *
-   * While the compiled collector is not running (paused, or between restarts) nothing
+   * While the helper is not running (paused, or between restarts) nothing
    * can do that check, so nothing is ended.
    */
   kill(pid: number, start: unknown): Promise<void> {
