@@ -92,6 +92,16 @@ export interface Snapshot {
 export type Mode = 'normal' | 'slow' | 'paused';
 
 /**
+ * How a collector process ended: it could not be started, it exited, or it was ended
+ * because it sent no snapshot within its limit (ms).
+ */
+interface End {
+  why: 'refused' | 'exited' | 'silent';
+  code?: number | string | null;
+  ms?: number;
+}
+
+/**
  * The only environment variables the on-machine build sees, in capitals since Windows
  * compares them without case. ProgramFiles, ProgramFiles(x86) and the like are let
  * through by their prefix. OS (Windows_NT) is MSBuild's $(OS) on Windows: without it
@@ -184,6 +194,12 @@ export class GpuService implements vscode.Disposable {
   private bundledFailed: string | undefined;
   /** The pinned SHA-256 of each bundled helper. A field, so that tests can pin their own. */
   private hashes: Readonly<Record<string, string>> = HELPER_SHA256;
+  /**
+   * How long a collector may take to send its first snapshot before it is ended and
+   * counted as a failed start. Both helpers send it in under a second. The PowerShell
+   * collector sends it after looking up its counter paths, which can take much longer.
+   */
+  private firstSnapshotMs = { helper: 30000, powershell: 120000 };
   private polling = false;
   private pollAgain = false;
   private readonly kills = new Map<number, (err?: string) => void>();
@@ -740,7 +756,8 @@ export class GpuService implements vscode.Disposable {
     if (this.conf.eco) {
       args.push('--eco');
     }
-    this.launch(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: this.cleanEnv(), cwd: path.dirname(exe) }, epoch, what);
+    this.launch(exe, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: this.cleanEnv(), cwd: path.dirname(exe) }, epoch, what,
+      this.firstSnapshotMs.helper);
   }
   /** The system PowerShell by absolute path, or nothing. A bare name is never run. */
   private powershellPath(): string | null {
@@ -760,7 +777,7 @@ export class GpuService implements vscode.Disposable {
       this.log('Windows PowerShell was not found; no collector can run');
       return;
     }
-    this.launch(ps, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }, epoch, 'PowerShell collector');
+    this.launch(ps, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }, epoch, 'PowerShell collector', this.firstSnapshotMs.powershell);
   }
   /**
    * Start a collector process. Node emits an 'error' event for a few failures to create
@@ -769,24 +786,70 @@ export class GpuService implements vscode.Disposable {
    * a program blocked by Smart App Control or AppLocker may be refused the same way.
    * Either way the next collector is tried, through ended().
    */
-  private launch(file: string, args: string[], options: cp.SpawnOptions, epoch: number, what: string): void {
+  private launch(file: string, args: string[], options: cp.SpawnOptions, epoch: number, what: string, firstMs: number): void {
     let child: cp.ChildProcess;
     try {
       child = cp.spawn(file, args, options);
     }
     catch (e: any) {
       this.log(`${what} error: ${e?.message ?? e}`);
-      this.ended(epoch, what, this.backend === 'native' && this.helper === 'bundled', false, e?.code, true);
+      this.ended(epoch, what, this.backend === 'native' && this.helper === 'bundled', false, { why: 'refused', code: e?.code });
       return;
     }
-    this.watch(child, epoch, what);
+    this.watch(child, epoch, what, firstMs);
   }
-  private watch(child: cp.ChildProcess, epoch: number, what: string): void {
+  /**
+   * Follow a collector process until it ends. One that sends no snapshot within firstMs
+   * (when given) is ended and counted as a failed start.
+   */
+  private watch(child: cp.ChildProcess, epoch: number, what: string, firstMs?: number): void {
     this.child = child;
     const bundled = this.backend === 'native' && this.helper === 'bundled';
     const spawnedAt = Date.now();
     let first = false;
-    this.log(`${what} started (pid ${child.pid ?? '?'}${this.wantProcesses ? ', process detail' : ''})`);
+    // Set at the second snapshot: the first has no counter data yet (see below).
+    let working = false;
+    let rl: readline.Interface | undefined;
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    let over = false;
+    // Every way a process can end comes through here, once.
+    const onEnd = (end: End) => {
+      if (over) {
+        return;
+      }
+      over = true;
+      clearTimeout(limit);
+      rl?.close();
+      if (this.disposed || this.child !== child) {
+        return;
+      }
+      this.child = undefined;
+      this.ended(epoch, what, bundled, working, end);
+    };
+    // A process that could not be created reports 'error' and never 'exit'.
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      this.log(`${what} error: ${e.message}`);
+      if (child.pid === undefined) {
+        onEnd({ why: 'refused', code: e.code });
+      }
+    });
+    child.on('exit', code => onEnd({ why: 'exited', code }));
+    if (child.pid === undefined || !child.stdout) {
+      // Not started. Node reports why on the next tick, through 'error' above. Out of
+      // file handles (EMFILE, ENFILE) it also sets up no pipes, so there is nothing to read.
+      if (child.pid !== undefined) {
+        onEnd({ why: 'refused', code: 'no output pipe' });
+        try { child.kill(); } catch { /* gone */ }
+      }
+      return;
+    }
+    this.log(`${what} started (pid ${child.pid}${this.wantProcesses ? ', process detail' : ''})`);
+    if (firstMs) {
+      limit = setTimeout(() => {
+        onEnd({ why: 'silent', ms: firstMs });
+        try { child.kill(); } catch { /* gone */ }
+      }, firstMs);
+    }
     child.stdin?.on('error', () => { });
     if (child.stderr) {
       let err = 0;
@@ -797,7 +860,7 @@ export class GpuService implements vscode.Disposable {
         }
       });
     }
-    const rl = readline.createInterface({ input: child.stdout! });
+    rl = readline.createInterface({ input: child.stdout });
     rl.on('line', line => {
       if (epoch !== this.epoch) {
         return;
@@ -822,48 +885,31 @@ export class GpuService implements vscode.Disposable {
       }
       if (!first) {
         first = true;
+        clearTimeout(limit);
         this.log(`first snapshot after ${Date.now() - spawnedAt} ms`);
       }
-      else {
+      else if (!working) {
         // Only a second snapshot counts as working. Both collectors send a counter-free
         // first one before they open the counters, and a collector that then exits
         // because it cannot (no GPU counters on this machine) would otherwise be
-        // restarted every 3 s for good.
+        // restarted for good instead of giving way to the next one.
+        working = true;
         this.failures = 0;
       }
       this.handle(this.normalize(obj));
     });
-    let ended = false;
-    const onEnd = (code: number | string | null | undefined, notStarted = false) => {
-      if (ended) {
-        return;
-      }
-      ended = true;
-      rl.close();
-      if (this.disposed || this.child !== child) {
-        return;
-      }
-      this.child = undefined;
-      this.ended(epoch, what, bundled, first, code, notStarted);
-    };
-    // A process that could not be created reports 'error' and never 'exit'.
-    child.on('error', (e: NodeJS.ErrnoException) => {
-      this.log(`${what} error: ${e.message}`);
-      if (child.pid === undefined) {
-        onEnd(e.code, true);
-      }
-    });
-    child.on('exit', code => onEnd(code));
   }
   /**
-   * A collector exited or could not be started: start the next one. A bundled helper
-   * that gave no reading (blocked by Smart App Control, AppLocker or antivirus, or
-   * broken) is not tried again until a restart by hand, and the next collector starts
-   * at once. This is not counted as a failure, so the helper built on this machine still
-   * gets its own tries before the PowerShell collector. Anything else is restarted after
-   * a delay that doubles with each failure in a row.
+   * A collector exited or could not be started: start the next one. "Working" means it
+   * sent a second snapshot, the first one with counter data.
+   *
+   * A bundled helper that never worked (blocked by Smart App Control, AppLocker or
+   * antivirus, or broken) is not tried again until a restart by hand, and the next
+   * collector starts at once. The failure count starts again from zero, so the helper
+   * built on this machine gets its own two tries before the PowerShell collector.
+   * Anything else is restarted after a delay that doubles with each failure in a row.
    */
-  private ended(epoch: number, what: string, bundled: boolean, first: boolean, code: number | string | null | undefined, notStarted: boolean): void {
+  private ended(epoch: number, what: string, bundled: boolean, working: boolean, end: End): void {
     if (this.disposed) {
       return;
     }
@@ -875,22 +921,28 @@ export class GpuService implements vscode.Disposable {
         }
       }, delay);
     };
-    if (bundled && !first) {
-      const how = notStarted ? `could not be started (${code ?? '?'})` : `exited before its first reading (code ${code ?? '?'})`;
+    const code = end.code ?? '?';
+    const ms = end.ms ?? 0;
+    const how = end.why === 'refused' ? `could not be started (${code})`
+      : end.why === 'silent' ? `sent no snapshot within ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`} and was ended`
+        : bundled && !working ? `exited before its first counter reading (code ${code})`
+          : `exited (code ${code})`;
+    if (bundled && !working) {
       this.bundledFailed = `it ${how}`;
       this.bundledSkip = this.bundledFailed;
       this.helper = undefined;
+      this.failures = 0;
       this.log(`bundled helper ${how}; it is not tried again until the collector is restarted`);
       restart(0);
       return;
     }
     this.failures++;
-    if (this.backend === 'native' && !first && this.failures >= 2) {
-      this.log('helper built on this machine keeps exiting before its first snapshot; switching to the PowerShell collector');
+    if (this.backend === 'native' && !working && this.failures >= 2) {
+      this.log('helper built on this machine failed twice before its first counter reading; switching to the PowerShell collector');
       this.backend = 'legacy';
     }
     const delay = Math.min(3000 * 2 ** (this.failures - 1), 300000);
-    this.log(`${what} ${notStarted ? `could not be started (${code ?? '?'})` : `exited (code ${code ?? '?'})`}; restarting in ${Math.round(delay / 1000)} s`);
+    this.log(`${what} ${how}; restarting in ${Math.round(delay / 1000)} s`);
     restart(delay);
   }
   private normalize(s: any): Snapshot {

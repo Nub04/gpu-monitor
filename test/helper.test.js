@@ -105,6 +105,10 @@ test('a link in place of the helper is refused', { skip: process.platform === 'w
 const RUNS = '#!/bin/sh\nprintf \'%s\\n\' \'{"ts":1,"platform":"win32","adapters":[],"processes":[],"source":"dxgi"}\'\n'
   + 'printf \'%s\\n\' \'{"ts":2,"platform":"win32","adapters":[],"processes":[]}\'\nexec cat > /dev/null\n';
 const EXITS = '#!/bin/sh\nexit 3\n';
+// Starts, then sends nothing and waits for stdin to close.
+const SILENT = '#!/bin/sh\nexec cat > /dev/null\n';
+// Sends the counter-free first snapshot, then exits: it never reaches a counter reading.
+const DXGI_THEN_EXITS = '#!/bin/sh\nprintf \'%s\\n\' \'{"ts":1,"platform":"win32","adapters":[],"processes":[],"source":"dxgi"}\'\nexit 3\n';
 
 /**
  * A service whose package holds this bundled helper, pinned to `pinned` (default: its
@@ -189,7 +193,7 @@ test('order: a bundled helper that exits at once is not tried again, and the nex
   assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
   assert.ok(Date.now() - t0 < 2000, 'no restart delay');
   assert.equal(t.count(BUNDLED_STARTED), 1);
-  assert.equal(t.count(/bundled helper exited before its first reading \(code 3\)/), 1);
+  assert.equal(t.count(/bundled helper exited before its first counter reading \(code 3\)/), 1);
   // Not counted as a failure, so the built helper keeps its own two tries.
   assert.equal(t.svc.failures, 0);
   assert.ok(await until(() => t.snaps.length >= 2));
@@ -200,7 +204,43 @@ test('order: a bundled helper that exits at once is not tried again, and the nex
   await sleep(300);
   assert.equal(t.count(BUNDLED_STARTED), 1);
   t.svc.showLog();
-  assert.match(t.log().at(-1), /collector: helper built on this machine.*bundled helper not used: it exited before its first reading/);
+  assert.match(t.log().at(-1), /collector: helper built on this machine.*bundled helper not used: it exited before its first counter reading/);
+  t.svc.dispose();
+});
+
+test('order: a bundled helper that sends only its counter-free first snapshot and exits counts as failed', { skip: !linux }, async () => {
+  const t = make(DXGI_THEN_EXITS);
+  const t0 = Date.now();
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
+  assert.ok(Date.now() - t0 < 2000, 'no restart delay');
+  assert.equal(t.count(/bundled helper exited before its first counter reading \(code 3\)/), 1);
+  assert.ok(t.svc.bundledFailed, 'not tried again');
+  // The built helper keeps its own two tries.
+  assert.equal(t.svc.failures, 0);
+  assert.ok(await until(() => t.snaps.length >= 3));
+  await sleep(300);
+  assert.equal(t.count(BUNDLED_STARTED), 1, 'no restart loop');
+  t.svc.showLog();
+  assert.match(t.log().at(-1), /collector: helper built on this machine.*bundled helper not used: it exited before its first counter reading/);
+  t.svc.dispose();
+});
+
+test('order: a built helper that twice sends only its first snapshot and exits gives way to PowerShell', { skip: !linux }, async () => {
+  const t = make(RUNS, { built: DXGI_THEN_EXITS });
+  t.svc.hashes = {};
+  const EXITED = /helper built on this machine exited \(code 3\)/;
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.count(EXITED) === 1), t.log().join('\n'));
+  assert.equal(t.svc.backend, 'native');
+  assert.equal(t.svc.failures, 1);
+  // The second try is taken here at once instead of after the 3 s delay.
+  clearTimeout(t.svc.restartTimer);
+  t.svc.restartTimer = undefined;
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.count(EXITED) === 2), t.log().join('\n'));
+  assert.equal(t.svc.backend, 'legacy');
+  assert.equal(t.count(/helper built on this machine failed twice before its first counter reading; switching to the PowerShell collector/), 1);
   t.svc.dispose();
 });
 
@@ -266,6 +306,146 @@ test('a PowerShell collector that Windows refuses to start is retried later, not
     undo();
   }
   assert.equal(t.count(/PowerShell collector could not be started \(EPERM\); restarting in 3 s/), 1, t.log().join('\n'));
+  assert.ok(t.svc.restartTimer, 'a restart is planned');
+  t.svc.dispose();
+});
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  }
+  catch {
+    return false;
+  }
+};
+const pidOf = (line) => Number(/\(pid (\d+)/.exec(line)?.[1]);
+
+test('a collector gets 30 s for its first snapshot if it is a helper, 120 s if it is the PowerShell collector', () => {
+  const mod = service();
+  const svc = new mod.GpuService(stub.context(tmp()));
+  services.push(svc);
+  assert.deepStrictEqual(svc.firstSnapshotMs, { helper: 30000, powershell: 120000 });
+  svc.dispose();
+});
+
+test('order: a bundled helper that sends nothing is ended at its limit and counts as failed', { skip: !linux }, async () => {
+  const t = make(SILENT);
+  // Short limits stand in for 30 s and 120 s; the PowerShell one must not apply here.
+  t.svc.firstSnapshotMs = { helper: 200, powershell: 60000 };
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
+  assert.equal(t.count(/bundled helper sent no snapshot within 200 ms and was ended; it is not tried again until the collector is restarted/), 1);
+  assert.ok(t.svc.bundledFailed);
+  assert.equal(t.svc.failures, 0);
+  const pid = pidOf(t.log().find(l => BUNDLED_STARTED.test(l)));
+  assert.ok(await until(() => !alive(pid)), 'the silent helper was ended');
+  // The built helper sends its first snapshot in time and keeps running.
+  assert.ok(await until(() => t.snaps.length >= 2));
+  await sleep(400);
+  assert.equal(t.count(/sent no snapshot/), 1);
+  assert.equal(t.svc.child.spawnfile, t.builtExe);
+  t.svc.dispose();
+});
+
+test('order: a built helper that sends nothing is ended at its limit, the same way as an early exit', { skip: !linux }, async () => {
+  const t = make(RUNS, { built: SILENT });
+  t.svc.hashes = {};
+  t.svc.firstSnapshotMs = { helper: 200, powershell: 60000 };
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.count(/helper built on this machine sent no snapshot within 200 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+  assert.equal(t.svc.failures, 1);
+  clearTimeout(t.svc.restartTimer);
+  t.svc.restartTimer = undefined;
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.svc.backend === 'legacy'), t.log().join('\n'));
+  assert.equal(t.count(/switching to the PowerShell collector/), 1);
+  t.svc.dispose();
+});
+
+test('a PowerShell collector that sends nothing is ended at its own limit and started again later', { skip: !linux }, async () => {
+  const t = make(RUNS);
+  t.svc.backend = 'legacy';
+  const ps = path.join(tmp(), 'powershell.exe');
+  fs.writeFileSync(ps, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
+  t.svc.powershellPath = () => ps;
+  t.svc.firstSnapshotMs = { helper: 60000, powershell: 200 };
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.count(/PowerShell collector sent no snapshot within 200 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+  const pid = pidOf(t.log().find(l => /PowerShell collector started/.test(l)));
+  assert.ok(await until(() => !alive(pid)), 'the silent collector was ended');
+  assert.ok(t.svc.restartTimer, 'a restart is planned');
+  t.svc.dispose();
+});
+
+test('a helper whose first snapshot comes in time is not ended', { skip: !linux }, async () => {
+  const t = make(RUNS);
+  t.svc.firstSnapshotMs = { helper: 200, powershell: 200 };
+  await t.svc.startWindows(t.svc.epoch);
+  assert.ok(await until(() => t.snaps.length >= 2));
+  await sleep(400);
+  assert.equal(t.count(/sent no snapshot/), 0, t.log().join('\n'));
+  assert.equal(t.svc.child.spawnfile, t.p.exe);
+  t.svc.dispose();
+});
+
+/**
+ * Make cp.spawn of this file return what Node returns when it runs out of file handles
+ * (EMFILE, ENFILE): a process object with no pid and no pipes, which reports the error
+ * on the next tick and never exits. Checked against Node 26 under `ulimit -n`.
+ */
+function noPipes(file, code) {
+  const cp = require('child_process');
+  const { EventEmitter } = require('events');
+  const real = cp.spawn;
+  cp.spawn = function (cmd, ...rest) {
+    if (cmd === file) {
+      const child = new EventEmitter();
+      Object.assign(child, { pid: undefined, stdin: undefined, stdout: undefined, stderr: undefined, spawnfile: cmd, kill: () => false });
+      process.nextTick(() => {
+        const e = new Error(`spawn ${cmd} ${code}`);
+        e.code = code;
+        e.syscall = `spawn ${cmd}`;
+        child.emit('error', e);
+      });
+      return child;
+    }
+    return real.call(this, cmd, ...rest);
+  };
+  return () => { cp.spawn = real; };
+}
+
+test('order: a bundled helper started without pipes (out of file handles) falls through like any failed start', { skip: !linux }, async () => {
+  const t = make(RUNS);
+  const undo = noPipes(t.p.exe, 'EMFILE');
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(BUILT_STARTED) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.count(/bundled helper could not be started \(EMFILE\)/), 1);
+  assert.equal(t.count(/bundled helper started/), 0, 'it is not reported as started');
+  assert.equal(t.svc.failures, 0);
+  assert.ok(await until(() => t.snaps.length >= 2));
+  t.svc.dispose();
+});
+
+test('a PowerShell collector started without pipes is started again later, not left half set up', async () => {
+  const t = make(RUNS);
+  t.svc.backend = 'legacy';
+  const ps = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+  t.svc.powershellPath = () => ps;
+  const undo = noPipes(ps, 'ENFILE');
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(/PowerShell collector could not be started \(ENFILE\); restarting in 3 s/) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.svc.child, undefined);
   assert.ok(t.svc.restartTimer, 'a restart is planned');
   t.svc.dispose();
 });
