@@ -960,7 +960,8 @@ test('a restart by hand tries the bundled helper again', () => {
 // ---------------------------------------------------------------- refused by Windows
 
 const PS_EXE = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
-const EXPLAINED = /Smart App Control/;
+// The explanation line, in both wordings.
+const EXPLAINED = /helper in this package is not signed/;
 
 /**
  * Answer cp.spawn for these files: 'UNKNOWN' or 'EPERM' make it throw, as Node does for
@@ -974,6 +975,14 @@ function spawnAs(answers) {
   const real = cp.spawn;
   cp.spawn = function (cmd, ...rest) {
     const a = answers[cmd];
+    if (a === 'dxgi-then-exit') {
+      const child = fakeChild();
+      setImmediate(() => {
+        child.stdout.write(DXGI);
+        setImmediate(() => child.emit('exit', 3));
+      });
+      return child;
+    }
     if (a === 'runs') {
       const child = fakeChild();
       setImmediate(() => child.stdout.write(DXGI + PDH));
@@ -1009,7 +1018,19 @@ function refusedSetup() {
   return t;
 }
 
-for (const code of ['UNKNOWN', 'EPERM', 'EACCES']) {
+// UNKNOWN is libuv's code for any Windows error it has no name for. A Smart App Control
+// block gave it in Windows Sandbox, so the log names application control as the likely
+// cause. EPERM (access denied) and EACCES have other causes too, so the log lists them.
+const WORDING = {
+  UNKNOWN: { short: 'Windows refused to start it', long: [/Windows refused to start the bundled helper \(UNKNOWN\)\./,
+    /Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed/] },
+  EPERM: { short: 'Windows denied access to it', long: [/Windows denied access to the bundled helper \(EPERM\)\./,
+    /An application control policy, an antivirus program or the file's permissions can cause this\./] },
+  EACCES: { short: 'Windows denied access to it', long: [/Windows denied access to the bundled helper \(EACCES\)\./,
+    /An application control policy, an antivirus program or the file's permissions can cause this\./] }
+};
+
+for (const [code, words] of Object.entries(WORDING)) {
   test(`a bundled helper that Windows refuses to start (${code}): the log says why, once, and which collector runs instead`, async () => {
     const t = refusedSetup();
     const undo = spawnAs({ [t.p.exe]: code, [PS_EXE]: 'runs' });
@@ -1018,12 +1039,14 @@ for (const code of ['UNKNOWN', 'EPERM', 'EACCES']) {
       assert.ok(await until(() => t.count(/PowerShell collector started/) === 1), t.log().join('\n'));
       const said = t.log().filter(l => EXPLAINED.test(l));
       assert.equal(said.length, 1, t.log().join('\n'));
-      assert.match(t.log().join('\n'), new RegExp(`bundled helper could not be started \\(${code}\\): Windows refused to start it`));
-      assert.match(said[0], /Windows refused to start the bundled helper/);
-      assert.match(said[0], /Smart App Control or another application control policy/);
-      assert.match(said[0], /programs that are not signed/);
-      assert.match(said[0], /the helper in this package is not signed/);
-      assert.match(said[0], /The PowerShell collector runs instead/);
+      assert.ok(t.log().some(l => l.includes(`bundled helper could not be started (${code}): ${words.short};`)), t.log().join('\n'));
+      for (const re of words.long) {
+        assert.match(said[0], re);
+      }
+      assert.match(said[0], /The PowerShell collector runs instead\./);
+      if (code !== 'UNKNOWN') {
+        assert.doesNotMatch(said[0], /Smart App Control/);
+      }
       assert.doesNotMatch(said[0], /turn (it|Smart App Control) off/i);
       // Once the next collector has started, so that it names the one that runs.
       assert.ok(t.log().indexOf(said[0]) > t.log().findIndex(l => /PowerShell collector started/.test(l)));
@@ -1038,13 +1061,37 @@ for (const code of ['UNKNOWN', 'EPERM', 'EACCES']) {
       undo();
     }
     t.svc.showLog();
-    assert.match(t.log().at(-1), new RegExp(`bundled helper not used: it could not be started \\(${code}\\): Windows refused to start it`));
+    assert.ok(t.log().at(-1).includes(`bundled helper not used: it could not be started (${code}): ${words.short}`), t.log().at(-1));
     assert.equal(t.svc.failures, 0);
     // No toast, no prompt.
     assert.deepStrictEqual(t.messages(), []);
     t.svc.dispose();
   });
 }
+
+test('a refusal is not explained later for a start that was not refused', async () => {
+  // The bundled helper is refused; the helper built on this machine takes long to build;
+  // Restart Collector is run and the bundled helper starts this time, then exits before
+  // its first counter reading, and PowerShell follows. Nothing was refused this time.
+  const t = refusedSetup();
+  let builds = 0;
+  t.svc.ensureCollector = () => ++builds === 1 ? new Promise(() => { }) : Promise.reject(new Error('the .NET SDK was not found'));
+  const answers = { [t.p.exe]: 'UNKNOWN', [PS_EXE]: 'runs' };
+  const undo = spawnAs(answers);
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => builds === 1), t.log().join('\n'));
+    answers[t.p.exe] = 'dxgi-then-exit';
+    t.svc.restart();
+    assert.ok(await until(() => t.count(/PowerShell collector started/) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.count(/bundled helper exited before its first counter reading/), 1, t.log().join('\n'));
+  assert.equal(t.count(EXPLAINED), 0, t.log().join('\n'));
+  t.svc.dispose();
+});
 
 test('a refused bundled helper followed by the helper built on this machine names that one', async () => {
   const t = make(RUNS);

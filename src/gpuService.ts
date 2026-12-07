@@ -20,6 +20,8 @@ export interface TopProcess {
 
 export interface Adapter {
   id: number;
+  /** The adapter's LUID as the helper prints it ("0x1a2b"); not set by other collectors. */
+  luid?: string;
   name: string;
   vendor: 'nvidia' | 'amd' | 'intel' | 'other' | string;
   integrated: boolean;
@@ -120,11 +122,12 @@ export function oneLine(s: unknown): string {
 }
 
 /**
- * The codes Node reports when Windows refuses to start a program, as libuv maps the
+ * The codes Node reports when Windows will not start a program, as libuv maps the
  * Windows errors: UNKNOWN for any error libuv has no name for, among them error 4551,
  * "An Application Control policy has blocked this file" (seen with Smart App Control in
- * Windows Sandbox); EPERM for access denied; EACCES for elevation required or a file
- * that cannot be opened. Only UNKNOWN has been seen for a blocked helper.
+ * Windows Sandbox); EPERM for access denied, which an application control policy, an
+ * antivirus program or the file's permissions can cause; EACCES for elevation required
+ * or a file that cannot be opened. Only UNKNOWN has been seen for a blocked helper.
  */
 const REFUSED = new Set(['UNKNOWN', 'EPERM', 'EACCES']);
 
@@ -136,15 +139,15 @@ const REFUSED = new Set(['UNKNOWN', 'EPERM', 'EACCES']);
  * Display adapters in Windows Sandbox. The GPU counters never name a copy. An adapter is
  * listed when its name is listed once, or when the counters name it (the helper gives it
  * a load then; it gives null for an adapter the counters did not name). Of several with
- * one name that the counters do not name, the first is listed. The helper itself hides a
- * copy once the counters name a same-named adapter, but not in its first snapshot nor
- * when the counters name no GPU at all, as in Windows Sandbox.
+ * one name that the counters do not name, the one listed last time is listed again if it
+ * is still there (last: name to LUID), else the first. So a GPU that drops out of the
+ * counters for a sample keeps its id when a copy of it comes first. The helper itself
+ * hides a copy once the counters name a same-named adapter, but not in its first
+ * snapshot nor when the counters name no GPU at all, as in Windows Sandbox.
  *
- * In a snapshot with counter data (not the first, source 'dxgi'), a listed adapter the
- * counters did not name gets 0% load, as the PowerShell collector gives it: it reads no
- * engine for it and starts from 0. The adapters keep the helper's ids.
+ * The adapters keep the helper's ids. Their load is left as it is: see unreadToZero().
  */
-export function listLikePowerShell(adapters: Adapter[], counters: boolean): Adapter[] {
+export function listLikePowerShell(adapters: Adapter[], last?: ReadonlyMap<string, string>): Adapter[] {
   const live = (a: Adapter) => a.util !== null && a.util !== undefined;
   const count = new Map<string, number>();
   for (const a of adapters) {
@@ -159,20 +162,32 @@ export function listLikePowerShell(adapters: Adapter[], counters: boolean): Adap
     }
   }
   for (const a of adapters) {
-    if (!keep.has(a) && !names.has(a.name)) {
-      keep.add(a);
+    if (!names.has(a.name)) {
+      const again = adapters.find(x => x.name === a.name && last?.get(a.name) === adapterKey(x));
+      keep.add(again ?? a);
       names.add(a.name);
     }
   }
-  const listed = adapters.filter(a => keep.has(a));
-  if (counters) {
-    for (const a of listed) {
-      if (!live(a)) {
-        a.util = 0;
-      }
+  return adapters.filter(a => keep.has(a));
+}
+
+/** What tells one of several same-named adapters apart: its LUID, or its id. */
+function adapterKey(a: Adapter): string {
+  return typeof a.luid === 'string' ? a.luid : `id ${a.id}`;
+}
+
+/**
+ * In a snapshot with counter data, a listed adapter that neither the counters nor
+ * nvidia-smi gave a load gets 0%, as the PowerShell collector gives it: it reads no engine
+ * for it, starts from 0 and takes nvidia-smi's load when that is higher. Called after the
+ * nvidia-smi readings are merged.
+ */
+export function unreadToZero(adapters: Adapter[]): void {
+  for (const a of adapters) {
+    if (a.util === null || a.util === undefined) {
+      a.util = 0;
     }
   }
-  return listed;
 }
 
 /** The files the on-machine build compiles, from media/. */
@@ -326,6 +341,8 @@ export class GpuService implements vscode.Disposable {
   private nvTally = { awake: 0, asleep: 0, unknown: 0, sensors: 0 };
   private readonly nvWakers = new Map<string, number>();
   private applied = 0;
+  /** Of each GPU name, the helper's adapter listed in the last snapshot (its LUID). */
+  private readonly listedLast = new Map<string, string>();
   // Linux: the compute-process list from nvidia-smi, and when it was read.
   private procs: ProcessRow[] = [];
   private procsAt = 0;
@@ -414,6 +431,7 @@ export class GpuService implements vscode.Disposable {
     this.earlyEnds = 0;
     // A restart by hand tries the bundled helper again, which may have been unblocked.
     this.bundledFailed = undefined;
+    this.refusedCode = undefined;
     if (process.platform === 'win32' && this.backend === 'legacy') {
       this.backend = 'native';
     }
@@ -1011,8 +1029,14 @@ export class GpuService implements vscode.Disposable {
       return;
     }
     this.log(`${what} started (pid ${child.pid}${this.wantProcesses ? ', process detail' : ''})`);
-    if (this.refusedCode && what !== 'bundled helper') {
-      this.log(`Windows refused to start the bundled helper (${this.refusedCode}). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`);
+    if (what === 'bundled helper') {
+      // It started, so a refusal from before is no longer what happened.
+      this.refusedCode = undefined;
+    }
+    else if (this.refusedCode) {
+      this.log(this.refusedCode === 'UNKNOWN'
+        ? `Windows refused to start the bundled helper (UNKNOWN). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`
+        : `Windows denied access to the bundled helper (${this.refusedCode}). An application control policy, an antivirus program or the file's permissions can cause this. The helper in this package is not signed. The ${what} runs instead.`);
       this.refusedCode = undefined;
       this.refusalExplained = true;
     }
@@ -1107,7 +1131,7 @@ export class GpuService implements vscode.Disposable {
     const ms = end.ms ?? 0;
     const span = ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`;
     const refused = bundled && end.why === 'refused' && REFUSED.has(String(code));
-    const how = end.why === 'refused' ? `could not be started (${code})${refused ? ': Windows refused to start it' : ''}`
+    const how = end.why === 'refused' ? `could not be started (${code})${refused ? (code === 'UNKNOWN' ? ': Windows refused to start it' : ': Windows denied access to it') : ''}`
       : end.why === 'silent' ? `sent no snapshot within ${span} and was ended`
         : end.why === 'stalled' ? `sent no counter reading within ${span} and was ended`
           : bundled && !working ? `exited before its first counter reading (code ${code})`
@@ -1151,7 +1175,13 @@ export class GpuService implements vscode.Disposable {
     snap.collector = this.backend;
     if (this.backend === 'native') {
       // Before the NVIDIA rules, so that a copy of the NVIDIA GPU does not reach them.
-      snap.adapters = listLikePowerShell(snap.adapters, snap.source !== 'dxgi');
+      snap.adapters = listLikePowerShell(snap.adapters, this.listedLast);
+      this.listedLast.clear();
+      for (const a of snap.adapters) {
+        if (!this.listedLast.has(a.name)) {
+          this.listedLast.set(a.name, adapterKey(a));
+        }
+      }
       const nvidia = snap.adapters.filter(a => a.vendor === 'nvidia');
       // The first snapshot has no counter data yet, so nothing can be decided from it.
       if (nvidia.length && snap.source !== 'dxgi') {
@@ -1172,6 +1202,9 @@ export class GpuService implements vscode.Disposable {
           }
         }
       }
+    }
+    if (this.backend === 'native' && snap.source !== 'dxgi') {
+      unreadToZero(snap.adapters);
     }
     if (snap.procDetail) {
       this.wsl.apply(snap, Math.max(20000, this.intervalMs * 2));

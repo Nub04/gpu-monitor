@@ -13,7 +13,8 @@ const assert = require('node:assert');
 const { EventEmitter } = require('events');
 const { PassThrough } = require('stream');
 const os = require('os');
-const { service, sleep } = require('./support/load');
+const path = require('path');
+const { service, sleep, OUT } = require('./support/load');
 const stub = require('./support/vscode');
 
 const made = [];
@@ -36,6 +37,10 @@ function adapter(id, name, luid, util = null) {
   };
 }
 
+/** The same adapters as the helper prints them in its first line, or for a sample in
+ * which the counters named none of them: util, engines and memory empty. */
+const unread = (set) => set.map(a => adapter(a.id, a.name, a.luid));
+
 /** One snapshot line of gpumon.exe. source 'dxgi' is its first, counter-free line. */
 function line(source, adapters, processes = []) {
   return JSON.stringify({ v: 2, ts: Date.now(), platform: 'windows', source, sampleMs: 1, procDetail: false, onBattery: null, adapters, processes }) + '\n';
@@ -55,8 +60,12 @@ function fakeChild() {
   return child;
 }
 
-/** The snapshots the service publishes for these helper lines. */
-async function publish(text) {
+/**
+ * The snapshots the service publishes for these helper lines. smiUtil: nvidia-smi runs
+ * (a stand-in, nothing is started) and reads this load for the NVIDIA GPU. record: each
+ * snapshot also goes to the dashboard's load history, which is returned.
+ */
+async function publish(text, { smiUtil, record } = {}) {
   const mod = service();
   const svc = new mod.GpuService(stub.context(os.tmpdir()));
   made.push(svc);
@@ -67,14 +76,30 @@ async function publish(text) {
   // No nvidia-smi is looked for or started.
   svc.nv.exe = null;
   svc.nv.start = () => { };
+  if (smiUtil !== undefined) {
+    Object.defineProperty(svc.nv, 'isRunning', { get: () => true });
+    svc.nv.latest = () => [{ index: 0, name: NVIDIA, util: smiUtil, memUsedMB: 500, memTotalMB: 8192, tempC: 55, powerW: 30 }];
+  }
+  let panel;
+  if (record) {
+    panel = require(path.join(OUT, 'panel.js')).GpuDashboardPanel;
+    panel.history.clear();
+  }
   const snaps = [];
-  svc.onSnapshot(s => snaps.push(JSON.parse(JSON.stringify(s))));
+  const history = [];
+  svc.onSnapshot(s => {
+    snaps.push(JSON.parse(JSON.stringify(s)));
+    if (panel) {
+      panel.record(s);
+      history.push(panel.historyEntries());
+    }
+  });
   const child = fakeChild();
   svc.watch(child, svc.epoch, 'bundled helper');
   child.stdout.write(text);
   await sleep(50);
   svc.dispose();
-  return { snaps, log: mod.vscode.log };
+  return { snaps, history, log: mod.vscode.log };
 }
 
 /** What the dashboard and status bar show of each GPU. */
@@ -118,7 +143,7 @@ test('a copy listed first, no counters: the first of the same-named entries is l
   assert.deepStrictEqual(snaps.at(-1).adapters.map(a => a.util), [0, 0]);
 });
 
-test('no GPU counter at all (no diag line): copies are listed once, at 0%', async () => {
+test('counters that name no GPU and no adapter at all (no diag line): copies are listed once, at 0%', async () => {
   const { snaps } = await publish(line('dxgi', SANDBOX) + line('pdh', SANDBOX) + line('pdh', SANDBOX));
   assert.equal(snaps.length, 3);
   for (const s of snaps.slice(1)) {
@@ -129,7 +154,7 @@ test('no GPU counter at all (no diag line): copies are listed once, at 0%', asyn
 test('one adapter live and its copies not: only the live one is listed, with its load', async () => {
   // An older helper, or one that has not yet hidden the copy: the copy comes first.
   const set = [adapter(0, INTEL, '0x1400'), adapter(1, INTEL, '0x1100', 12.5), adapter(2, NVIDIA, '0x1200', 3)];
-  const { snaps } = await publish(line('dxgi', set.map(a => ({ ...a, util: null, engines: {} }))) + line('pdh', set));
+  const { snaps } = await publish(line('dxgi', unread(set)) + line('pdh', set));
   assert.deepStrictEqual(snaps.at(-1).adapters.map(a => [a.name, a.luid, a.util]), [[INTEL, '0x1100', 12.5], [NVIDIA, '0x1200', 3]]);
   // Before counter data, the first of the same-named entries stands for them.
   assert.deepStrictEqual(snaps[0].adapters.map(a => [a.name, a.luid]), [[INTEL, '0x1400'], [NVIDIA, '0x1200']]);
@@ -139,12 +164,43 @@ test('a GPU the counters do not name is still listed, at 0%, next to one they do
   // The PowerShell collector keeps an adapter whose name is listed once. (GPU Monitor for
   // IntelliJ lists only the named adapters once any is named; that would drop this GPU.)
   const set = [adapter(0, INTEL, '0x1100', 5), adapter(1, NVIDIA, '0x1200')];
-  const { snaps } = await publish(line('dxgi', set.map(a => ({ ...a, util: null, engines: {} }))) + line('pdh', set));
+  const { snaps } = await publish(line('dxgi', unread(set)) + line('pdh', set));
   assert.deepStrictEqual(snaps.at(-1).adapters.map(a => [a.name, a.util]), [[INTEL, 5], [NVIDIA, 0]]);
 });
 
 test('two identical GPUs that the counters both name are both listed', async () => {
   const set = [adapter(0, NVIDIA, '0x1200', 1), adapter(1, NVIDIA, '0x1300', 2), adapter(2, NVIDIA, '0x1400')];
-  const { snaps } = await publish(line('dxgi', set.map(a => ({ ...a, util: null, engines: {} }))) + line('pdh', set));
+  const { snaps } = await publish(line('dxgi', unread(set)) + line('pdh', set));
   assert.deepStrictEqual(snaps.at(-1).adapters.map(a => [a.luid, a.util]), [['0x1200', 1], ['0x1300', 2]]);
+});
+
+test('a GPU the counters do not name takes its load from nvidia-smi, as with the PowerShell collector', async () => {
+  // The PowerShell collector shows the larger of the counter load (0 when the counters do
+  // not name the GPU) and nvidia-smi's.
+  const set = [adapter(0, INTEL, '0x1100', 5), adapter(1, NVIDIA, '0x1200')];
+  const { snaps } = await publish(line('dxgi', unread(set)) + line('pdh', set) + line('pdh', set), { smiUtil: 80 });
+  for (const s of snaps.slice(1)) {
+    assert.deepStrictEqual(s.adapters.map(a => [a.name, a.util]), [[INTEL, 5], [NVIDIA, 80]]);
+    assert.equal(s.adapters[1].nvmlUtil, 80);
+    assert.equal(s.adapters[1].tempC, 55);
+  }
+  // Windows Sandbox with nvidia-smi reading the passed-through GPU: its copies never reach
+  // the NVIDIA rules, and the integrated GPU, which nvidia-smi does not read, shows 0%.
+  const sb = await publish(line('dxgi', SANDBOX) + line('pdh', SANDBOX) + line('pdh', SANDBOX), { smiUtil: 80 });
+  assert.deepStrictEqual(sb.snaps.at(-1).adapters.map(a => [a.name, a.util]), [[INTEL, 0], [NVIDIA, 80]]);
+});
+
+test('a copy listed first does not take the GPU\'s place when the GPU drops out of the counters for a sample', async () => {
+  // DXGI order: a copy of the integrated GPU, the integrated GPU, the NVIDIA GPU. In the
+  // third sample the counters do not name the integrated GPU (as for one line after the
+  // helper reads the adapter list again). It keeps its id, so the dashboard keeps its graph.
+  const set = [adapter(0, INTEL, '0x1400'), adapter(1, INTEL, '0x1100', 4), adapter(2, NVIDIA, '0x1200', 1)];
+  const gap = [adapter(0, INTEL, '0x1400'), adapter(1, INTEL, '0x1100'), adapter(2, NVIDIA, '0x1200', 1)];
+  const { snaps, history } = await publish(line('dxgi', unread(set)) + line('pdh', set) + line('pdh', gap) + line('pdh', unread(set)) + line('pdh', set),
+    { record: true });
+  assert.equal(snaps.length, 5);
+  assert.deepStrictEqual(snaps.slice(1).map(s => s.adapters.map(a => [a.id, a.util])),
+    [[[1, 4], [2, 1]], [[1, 0], [2, 1]], [[1, 0], [2, 0]], [[1, 4], [2, 1]]]);
+  // One history per GPU, which grows by one with every sample after the first.
+  assert.deepStrictEqual(history.at(-1).map(([id, h]) => [id, h.length]), [[1, 4], [2, 4]]);
 });
