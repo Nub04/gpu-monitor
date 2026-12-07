@@ -4,7 +4,7 @@
 
 - On Windows the extension comes with a ready-built helper, `gpumon.exe` (Native AOT, about 1.1 MB), for x64 and Arm, so the .NET SDK is no longer needed. It runs only if its SHA-256 matches the value recorded in the extension and its folder holds nothing else. This is checked before every start. If it is refused, blocked (for example by Smart App Control or AppLocker) or exits before its first reading, the extension builds the helper on your machine as before, and failing that uses the PowerShell collector. Show Log names the collector in use and why the bundled helper was not used.
 - Measured on one laptop (2-second interval, one minute, the collector process alone): the helper used 3 MB working set, 7 MB private memory and 0.2 s of CPU, with its first reading after 0.2 s. The PowerShell collector used 110 MB, 91 MB and 7.2 to 7.8 s, with its first reading after 1.5 to 3.7 s.
-- A collector that Windows refused to start (Node reports this as UNKNOWN or EPERM) left the extension with no collector at all. The next collector is now tried.
+- A collector that Windows refused to start could leave the extension with no collector at all, because Node throws for most such failures instead of reporting them as an event (seen with a file that is not a program). The next collector is now tried.
 - Fixes from a security review:
   - The build on your machine sees only a short list of environment variables, since MSBuild turns every variable into a property. It no longer reuses MSBuild nodes or the compiler server.
   - That build keeps its NuGet packages and download cache in its own work folder and uses no fallback package folders.

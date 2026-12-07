@@ -763,11 +763,11 @@ export class GpuService implements vscode.Disposable {
     this.launch(ps, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }, epoch, 'PowerShell collector');
   }
   /**
-   * Start a collector process. Node reports a failure to create the process in one of
-   * two ways: ENOENT and EACCES come as an 'error' event, other errors are thrown by
-   * spawn() itself. On Windows a program blocked by Smart App Control or AppLocker
-   * gives such a thrown error (UNKNOWN or EPERM). Either way the next collector is
-   * tried, through ended().
+   * Start a collector process. Node emits an 'error' event for a few failures to create
+   * the process (ENOENT, EACCES, EAGAIN, EMFILE, ENFILE) and throws from spawn() for all
+   * others. On Windows a file that is not a program gives UNKNOWN, which is thrown, and
+   * a program blocked by Smart App Control or AppLocker may be refused the same way.
+   * Either way the next collector is tried, through ended().
    */
   private launch(file: string, args: string[], options: cp.SpawnOptions, epoch: number, what: string): void {
     let child: cp.ChildProcess;
