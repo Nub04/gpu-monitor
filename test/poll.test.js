@@ -258,8 +258,10 @@ test('stop() leaves no timer of the polling loop behind', { skip: ONLY_LINUX }, 
     pending.delete(t);
     return realClear(t);
   };
+  let before;
   try {
     svc.start();
+    before = Array.from(pending.values());
     svc.stop();
   }
   finally {
@@ -271,23 +273,66 @@ test('stop() leaves no timer of the polling loop behind', { skip: ONLY_LINUX }, 
     realClear(t);
   }
   svc.dispose();
+  // The wait for the first reading was made, so the fake nvidia-smi was found and the
+  // check below is not empty for want of it.
+  assert.ok(before.includes(1500), `timeouts pending before stop(), by delay in ms: ${before.join(', ')}`);
   assert.deepStrictEqual(left, [], `timeouts still pending after stop(), by delay in ms: ${left.join(', ')}`);
 });
 
 test('the process list is let go when the dashboard is closed or hidden', { skip: ONLY_LINUX }, async () => {
+  const apps = process.env.FAKE_SMI_APPS;
   smi.apps(['4321, /usr/bin/python3, 100', '4322, /usr/bin/python3, 200']);
   const { svc, snaps } = make();
-  svc.start();
-  svc.setProcessDetail(true, true);
-  await until(() => snaps.some(s => s.processes.length === 2), 4000);
-  assert.ok(snaps.some(s => s.processes.length === 2), 'no process rows');
-  svc.setProcessDetail(false);
-  // Only the dashboard shows the rows, and they are read again when it comes back.
-  const kept = svc.procs.length;
-  const n0 = snaps.length;
-  svc.setProcessDetail(true, true);
-  await until(() => snaps.slice(n0).some(s => s.processes.length === 2), 4000);
-  svc.dispose();
-  assert.equal(kept, 0, `${kept} process rows kept with no dashboard to show them`);
-  assert.ok(snaps.slice(n0).some(s => s.processes.length === 2), 'no process rows after showing the dashboard again');
+  try {
+    svc.start();
+    // Closed (setProcessDetail(false)), then hidden in a background tab (open, not visible).
+    for (const [open, visible] of [[false, false], [true, false]]) {
+      svc.setProcessDetail(true, true);
+      const n0 = snaps.length;
+      await until(() => snaps.slice(n0).some(s => s.processes.length === 2), 4000);
+      assert.ok(snaps.slice(n0).some(s => s.processes.length === 2), `no process rows (open ${open}, visible ${visible})`);
+      svc.setProcessDetail(open, visible);
+      // Only the dashboard shows the rows, and they are read again when it is shown.
+      const kept = svc.procs.length;
+      assert.equal(kept, 0, `${kept} process rows kept with the dashboard ${open ? 'hidden' : 'closed'}`);
+    }
+    const n1 = snaps.length;
+    svc.setProcessDetail(true, true);
+    await until(() => snaps.slice(n1).some(s => s.processes.length === 2), 4000);
+    assert.ok(snaps.slice(n1).some(s => s.processes.length === 2), 'no process rows after showing the dashboard again');
+  }
+  finally {
+    svc.dispose();
+    if (apps === undefined) {
+      delete process.env.FAKE_SMI_APPS;
+    }
+    else {
+      process.env.FAKE_SMI_APPS = apps;
+    }
+  }
+});
+
+test('a process list that arrives after the dashboard was closed is not kept', { skip: ONLY_LINUX }, async () => {
+  const { svc, snaps } = make();
+  // The nvidia-smi query for the process list is held until the dashboard has closed.
+  let answer;
+  svc.linuxProcesses = () => new Promise(r => {
+    answer = () => r([{ pid: 4321, name: 'python3', title: 'python3', detail: null, path: '/usr/bin/python3', util: null, memMB: 100, sharedMB: 0, gpu: 0, start: null }]);
+  });
+  try {
+    svc.start();
+    svc.setProcessDetail(true, true);
+    await until(() => answer, 4000);
+    assert.ok(answer, 'the process list was not asked for');
+    svc.setProcessDetail(false);
+    const n0 = snaps.length;
+    answer();
+    await until(() => snaps.length > n0, 2000);
+    // The snapshot from that query is published as before; the rows are not kept.
+    assert.equal(snaps[n0]?.processes.length, 1);
+    assert.equal(svc.procs.length, 0, `${svc.procs.length} process rows kept with the dashboard closed`);
+  }
+  finally {
+    svc.dispose();
+  }
 });

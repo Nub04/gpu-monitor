@@ -1377,9 +1377,17 @@ export class GpuService implements vscode.Disposable {
         // A second nvidia-smi call, so it is made at most every 5 s.
         if (Date.now() - this.procsAt >= 5000) {
           this.procsAt = Date.now();
-          this.procs = await this.linuxProcesses();
+          const rows = await this.linuxProcesses();
+          // Kept only while the dashboard still wants them: it may have been closed or
+          // hidden during the query. This sample still carries them, as before.
+          if (this.wantProcesses) {
+            this.procs = rows;
+          }
+          processes = rows;
         }
-        processes = this.procs;
+        else {
+          processes = this.procs;
+        }
       }
       adapters.push(...this.collectLinuxSysfs(adapters.length));
     }
