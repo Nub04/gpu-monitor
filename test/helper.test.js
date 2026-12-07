@@ -244,6 +244,75 @@ test('order: a built helper that twice sends only its first snapshot and exits g
   t.svc.dispose();
 });
 
+test('order: an exit after the built helper worked does not count toward the switch to PowerShell', async () => {
+  const t = make(RUNS);
+  t.svc.helper = 'built';
+  const what = 'helper built on this machine';
+  const snap = (source) => JSON.stringify({ ts: 1, platform: 'windows', adapters: [], processes: [], source }) + '\n';
+  // A restart is not waited for here: each one is taken by hand with a new process.
+  const next = () => {
+    clearTimeout(t.svc.restartTimer);
+    t.svc.restartTimer = undefined;
+  };
+  // It works (a second snapshot), then exits.
+  const worked = fakeChild();
+  t.svc.watch(worked, t.svc.epoch, what);
+  worked.stdout.write(snap('dxgi') + snap('pdh'));
+  await sleep(50);
+  worked.emit('exit', 1);
+  assert.ok(await until(() => t.count(/helper built on this machine exited \(code 1\); restarting in 3 s/) === 1), t.log().join('\n'));
+  next();
+  // Then it exits once before a counter reading: not yet a reason to give up on it.
+  const early = fakeChild();
+  t.svc.watch(early, t.svc.epoch, what);
+  early.stdout.write(snap('dxgi'));
+  await sleep(50);
+  early.emit('exit', 3);
+  // The restart delay still grows with every failure in a row.
+  assert.ok(await until(() => t.count(/helper built on this machine exited \(code 3\); restarting in 6 s/) === 1), t.log().join('\n'));
+  assert.equal(t.svc.backend, 'native');
+  assert.equal(t.count(/switching to the PowerShell collector/), 0);
+  next();
+  // A second one in a row is.
+  const again = fakeChild();
+  t.svc.watch(again, t.svc.epoch, what);
+  again.emit('exit', 3);
+  assert.ok(await until(() => t.svc.backend === 'legacy'), t.log().join('\n'));
+  assert.equal(t.count(/helper built on this machine failed twice before its first counter reading; switching to the PowerShell collector/), 1);
+  assert.equal(t.count(/restarting in 12 s/), 1);
+  t.svc.dispose();
+});
+
+test('order: a counter reading starts the count of failures before a reading again', async () => {
+  const t = make(RUNS);
+  t.svc.helper = 'built';
+  const what = 'helper built on this machine';
+  const snap = (source) => JSON.stringify({ ts: 1, platform: 'windows', adapters: [], processes: [], source }) + '\n';
+  const next = () => {
+    clearTimeout(t.svc.restartTimer);
+    t.svc.restartTimer = undefined;
+  };
+  const early = fakeChild();
+  t.svc.watch(early, t.svc.epoch, what);
+  early.emit('exit', 3);
+  assert.ok(await until(() => t.count(/exited \(code 3\)/) === 1), t.log().join('\n'));
+  next();
+  // It works this time, and keeps running.
+  const worked = fakeChild();
+  t.svc.watch(worked, t.svc.epoch, what);
+  worked.stdout.write(snap('dxgi') + snap('pdh'));
+  await sleep(50);
+  assert.equal(t.svc.failures, 0);
+  t.svc.stop();
+  // One early failure after that is the first again, not the second.
+  const late = fakeChild();
+  t.svc.watch(late, t.svc.epoch, what);
+  late.emit('exit', 3);
+  assert.ok(await until(() => t.count(/exited \(code 3\)/) === 2), t.log().join('\n'));
+  assert.equal(t.svc.backend, 'native');
+  t.svc.dispose();
+});
+
 test('order: a bundled helper that cannot be started (blocked) falls through the same way', { skip: !linux || process.getuid?.() === 0 }, async () => {
   const t = make(RUNS, { mode: 0o644 });
   await t.svc.startWindows(t.svc.epoch);

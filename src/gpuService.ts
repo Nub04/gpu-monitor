@@ -174,7 +174,13 @@ export class GpuService implements vscode.Disposable {
   private epoch = 0;
   private restartTimer: ReturnType<typeof setTimeout> | undefined;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
+  /** Failures in a row, for the restart delay. */
   private failures = 0;
+  /**
+   * Ends in a row before a counter reading, for the switch from the helper built on this
+   * machine to the PowerShell collector. An exit after the helper worked is not one.
+   */
+  private earlyEnds = 0;
   private disposed = false;
   private wantProcesses = false;
   private last: Snapshot | undefined;
@@ -317,6 +323,7 @@ export class GpuService implements vscode.Disposable {
   }
   restart(): void {
     this.failures = 0;
+    this.earlyEnds = 0;
     // A restart by hand tries the bundled helper again, which may have been unblocked.
     this.bundledFailed = undefined;
     if (process.platform === 'win32' && this.backend === 'legacy') {
@@ -933,6 +940,7 @@ export class GpuService implements vscode.Disposable {
         // restarted for good instead of giving way to the next one.
         working = true;
         this.failures = 0;
+        this.earlyEnds = 0;
         if (bundled && !this.tidied) {
           this.tidied = true;
           this.tidyBuilds().catch(e => this.log(`old builds could not be removed: ${e?.message ?? e}`));
@@ -947,9 +955,11 @@ export class GpuService implements vscode.Disposable {
    *
    * A bundled helper that never worked (blocked by Smart App Control, AppLocker or
    * antivirus, or broken) is not tried again until a restart by hand, and the next
-   * collector starts at once. The failure count starts again from zero, so the helper
-   * built on this machine gets its own two tries before the PowerShell collector.
+   * collector starts at once. The counts start again from zero, so the helper built on
+   * this machine gets its own two tries before the PowerShell collector.
    * Anything else is restarted after a delay that doubles with each failure in a row.
+   * The helper built on this machine gives way to the PowerShell collector after two
+   * ends in a row before a counter reading; an exit after it worked is not one of them.
    */
   private ended(epoch: number, what: string, bundled: boolean, working: boolean, end: End): void {
     if (this.disposed) {
@@ -974,12 +984,16 @@ export class GpuService implements vscode.Disposable {
       this.bundledSkip = this.bundledFailed;
       this.helper = undefined;
       this.failures = 0;
+      this.earlyEnds = 0;
       this.log(`bundled helper ${how}; it is not tried again until the collector is restarted`);
       restart(0);
       return;
     }
     this.failures++;
-    if (this.backend === 'native' && !working && this.failures >= 2) {
+    if (!working) {
+      this.earlyEnds++;
+    }
+    if (this.backend === 'native' && !working && this.earlyEnds >= 2) {
       this.log('helper built on this machine failed twice before its first counter reading; switching to the PowerShell collector');
       this.backend = 'legacy';
     }
