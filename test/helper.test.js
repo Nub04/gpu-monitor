@@ -565,6 +565,123 @@ test('the second limit is two sampling intervals when that is longer than counte
   t.svc.dispose();
 });
 
+test('a jump of the wall clock does not end a helper: the limits run on a monotonic clock', async () => {
+  for (const helper of ['bundled', 'built']) {
+    const t = limited(helper);
+    const ok = fakeChild();
+    const wall = Date.now;
+    try {
+      t.svc.watch(ok, t.svc.epoch, helper === 'built' ? 'helper built on this machine' : 'bundled helper', 100);
+      // The system clock is set an hour forward (a time sync, or by hand).
+      Date.now = () => wall() + 3600000;
+      ok.stdout.write(DXGI);
+      await sleep(50);
+      ok.stdout.write(PDH);
+      await sleep(300);
+    }
+    finally {
+      Date.now = wall;
+    }
+    assert.equal(t.count(/sent no/), 0, t.log().join('\n'));
+    assert.equal(ok.killed, 0);
+    assert.strictEqual(t.svc.child, ok);
+    assert.equal(t.count(/first snapshot after \d{1,3} ms$/), 1, t.log().join('\n'));
+    t.svc.dispose();
+  }
+});
+
+/**
+ * Lets a test move the service's monotonic clock forward while a limit is waiting, as
+ * when the computer sleeps: on resume the limit fires, later than it was set for.
+ */
+function sleeper(svc) {
+  const { performance } = require('perf_hooks');
+  let slept = 0;
+  svc.clock = () => performance.now() + slept;
+  return (ms) => { slept += ms; };
+}
+const LATE = /limit fired \d+ s late \(the computer was asleep or busy\); waiting once more/;
+
+test('after a sleep, a first-snapshot limit waits once more, so a snapshot read on resume keeps the helper', async () => {
+  for (const helper of ['bundled', 'built']) {
+    const t = limited(helper);
+    const sleep10 = sleeper(t.svc);
+    const what = helper === 'built' ? 'helper built on this machine' : 'bundled helper';
+    const h = fakeChild();
+    t.svc.watch(h, t.svc.epoch, what, 100);
+    sleep10(10000);
+    assert.ok(await until(() => t.count(LATE) === 1), t.log().join('\n'));
+    assert.equal(t.count(new RegExp(`\\] ${what} first-snapshot limit fired 10 s late`)), 1, t.log().join('\n'));
+    assert.equal(h.killed, 0);
+    // The line it wrote before the sleep is read now.
+    h.stdout.write(DXGI);
+    await sleep(30);
+    h.stdout.write(PDH);
+    await sleep(300);
+    assert.equal(t.count(/sent no/), 0, t.log().join('\n'));
+    assert.equal(h.killed, 0);
+    assert.strictEqual(t.svc.child, h);
+    t.svc.dispose();
+  }
+});
+
+test('after a sleep, a helper that still sends nothing is ended when the second wait expires', async () => {
+  const t = limited('built');
+  const sleep10 = sleeper(t.svc);
+  const silent = fakeChild();
+  t.svc.watch(silent, t.svc.epoch, 'helper built on this machine', 100);
+  sleep10(10000);
+  assert.ok(await until(() => t.count(/helper built on this machine sent no snapshot within 100 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+  assert.equal(t.count(LATE), 1);
+  assert.equal(silent.killed, 1);
+  assert.equal(t.svc.child, undefined);
+  t.svc.dispose();
+});
+
+test('after a sleep, a counter-reading limit waits once more: in time is kept, still nothing is ended', async () => {
+  const what = 'helper built on this machine';
+  {
+    const t = limited('built');
+    const sleep10 = sleeper(t.svc);
+    const h = fakeChild();
+    t.svc.watch(h, t.svc.epoch, what, 100);
+    h.stdout.write(DXGI);
+    await sleep(30);
+    sleep10(10000);
+    assert.ok(await until(() => t.count(new RegExp(`\\] ${what} counter-reading limit fired 10 s late`)) === 1), t.log().join('\n'));
+    h.stdout.write(PDH);
+    await sleep(300);
+    assert.equal(t.count(/sent no/), 0, t.log().join('\n'));
+    assert.equal(h.killed, 0);
+    t.svc.dispose();
+  }
+  {
+    const t = limited('built');
+    const sleep10 = sleeper(t.svc);
+    const h = fakeChild();
+    t.svc.watch(h, t.svc.epoch, what, 100);
+    h.stdout.write(DXGI);
+    await sleep(30);
+    sleep10(10000);
+    assert.ok(await until(() => t.count(/sent no counter reading within 200 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+    assert.equal(t.count(LATE), 1);
+    assert.equal(h.killed, 1);
+    t.svc.dispose();
+  }
+});
+
+test('a limit that fires less than 5 s late ends the helper at once, as one on time does', async () => {
+  const t = limited('built');
+  const sleep3 = sleeper(t.svc);
+  const silent = fakeChild();
+  t.svc.watch(silent, t.svc.epoch, 'helper built on this machine', 100);
+  sleep3(3000);
+  assert.ok(await until(() => t.count(/sent no snapshot within 100 ms and was ended/) === 1), t.log().join('\n'));
+  assert.equal(t.count(LATE), 0);
+  assert.equal(silent.killed, 1);
+  t.svc.dispose();
+});
+
 test('leaving pause starts both failure counts from zero', () => {
   const mod = service();
   const svc = new mod.GpuService(stub.context(tmp()));

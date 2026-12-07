@@ -4,6 +4,7 @@ import crypto = require('crypto');
 import fs = require('fs');
 import path = require('path');
 import readline = require('readline');
+import { performance } from 'perf_hooks';
 import { NvidiaSource, mergeNvidia, rowToAdapter } from './nvidia';
 import { WslResolver, WslProcess } from './wsl';
 import { HELPER_SHA256 } from './helperHashes';
@@ -101,6 +102,13 @@ interface End {
   code?: number | string | null;
   ms?: number;
 }
+
+/**
+ * How late a limit may fire before it is taken as a sign that the computer was asleep, or
+ * the event loop blocked. Such a limit is waited for once more before it ends the
+ * collector, since a line the collector wrote meanwhile may not have been read yet.
+ */
+const LIMIT_LATE_MS = 5000;
 
 /**
  * Text from other programs (process descriptions, GPU names, error output) on one line:
@@ -222,6 +230,11 @@ export class GpuService implements vscode.Disposable {
    * take minutes to open.
    */
   private counterReadingMs = 30000;
+  /**
+   * The clock the limits are measured with. It is monotonic, so a change of the system
+   * time does not move them. A field, so that tests can move it.
+   */
+  private clock = (): number => performance.now();
   /** Whether old builds have been removed in this window, which is done once. */
   private tidied = false;
   private polling = false;
@@ -858,12 +871,16 @@ export class GpuService implements vscode.Disposable {
    * Follow a collector process until it ends. One that sends no snapshot within firstMs
    * (when given) is ended and counted as a failed start. So is a helper that sends no
    * second snapshot within firstMs plus counterReadingMs or two intervals, if longer.
+   * Both limits run from the start on the monotonic clock. One that fires more than
+   * LIMIT_LATE_MS late is waited for once more, and the second limit always leaves the
+   * counterReadingMs or two intervals after the first snapshot.
    */
   private watch(child: cp.ChildProcess, epoch: number, what: string, firstMs?: number): void {
     this.child = child;
     const bundled = this.backend === 'native' && this.helper === 'bundled';
-    const readingMs = firstMs && this.backend === 'native' ? firstMs + Math.max(this.counterReadingMs, 2 * this.intervalMs) : 0;
-    const spawnedAt = Date.now();
+    const extraMs = Math.max(this.counterReadingMs, 2 * this.intervalMs);
+    const readingMs = firstMs && this.backend === 'native' ? firstMs + extraMs : 0;
+    const spawnedAt = this.clock();
     let first = false;
     // Set at the second snapshot: the first has no counter data yet (see below).
     let working = false;
@@ -884,6 +901,21 @@ export class GpuService implements vscode.Disposable {
       this.child = undefined;
       this.ended(epoch, what, bundled, working, end);
     };
+    // Ends the collector when ms have passed, unless the timer fires so late that the
+    // computer was probably asleep: then it waits ms once more.
+    const arm = (ms: number, end: End, kind: string, again = false) => {
+      const due = this.clock() + ms;
+      limit = setTimeout(() => {
+        const late = this.clock() - due;
+        if (!again && late > LIMIT_LATE_MS) {
+          this.log(`${what} ${kind} limit fired ${Math.round(late / 1000)} s late (the computer was asleep or busy); waiting once more`);
+          arm(ms, end, kind, true);
+          return;
+        }
+        onEnd(end);
+        try { child.kill(); } catch { /* gone */ }
+      }, ms);
+    };
     // A process that could not be created reports 'error' and never 'exit'.
     child.on('error', (e: NodeJS.ErrnoException) => {
       this.log(`${what} error: ${e.message}`);
@@ -903,10 +935,7 @@ export class GpuService implements vscode.Disposable {
     }
     this.log(`${what} started (pid ${child.pid}${this.wantProcesses ? ', process detail' : ''})`);
     if (firstMs) {
-      limit = setTimeout(() => {
-        onEnd({ why: 'silent', ms: firstMs });
-        try { child.kill(); } catch { /* gone */ }
-      }, firstMs);
+      arm(firstMs, { why: 'silent', ms: firstMs }, 'first-snapshot');
     }
     child.stdin?.on('error', () => { });
     if (child.stderr) {
@@ -944,12 +973,11 @@ export class GpuService implements vscode.Disposable {
       if (!first) {
         first = true;
         clearTimeout(limit);
-        this.log(`first snapshot after ${Date.now() - spawnedAt} ms`);
+        this.log(`first snapshot after ${Math.round(this.clock() - spawnedAt)} ms`);
         if (readingMs) {
-          limit = setTimeout(() => {
-            onEnd({ why: 'stalled', ms: readingMs });
-            try { child.kill(); } catch { /* gone */ }
-          }, Math.max(0, spawnedAt + readingMs - Date.now()));
+          // At least extraMs from now: more only after a sleep, when the first snapshot
+          // came after its own limit and the time from the start has run out.
+          arm(Math.max(extraMs, spawnedAt + readingMs - this.clock()), { why: 'stalled', ms: readingMs }, 'counter-reading');
         }
       }
       else if (!working) {
