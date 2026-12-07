@@ -10,3 +10,5 @@ bench/**
 .github/**
 SECURITY.md
 scripts/**
+.vscode-test/**
+dist/**
