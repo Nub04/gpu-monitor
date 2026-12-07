@@ -12,7 +12,8 @@
 //   gpu-monitor-<version>.vsix               with no bin/ at all (macOS and Linux use no helper),
 // then reads each package back and checks what it holds (checkPackage), that all three
 // carry the same out/, and that the helper in each has the hash compiled into it. It
-// writes SHA256SUMS next to them. bin/ is moved aside while it runs and put back after.
+// writes SHA256SUMS next to them, which in CI starts with the commit and ref as comment
+// lines. bin/ is moved aside while it runs and put back after.
 // Plain Node, no dependencies beyond vsce, which is a dev dependency.
 const cp = require('child_process');
 const crypto = require('crypto');
@@ -190,6 +191,16 @@ function vsce(args) {
   }
 }
 
+/**
+ * SHA256SUMS for the packages built. In CI it starts with the commit and ref they were
+ * built from, as comment lines, which `sha256sum -c` and `shasum -c` skip.
+ */
+function sumsText(built, env) {
+  const one = (v) => String(v).replace(/[\r\n]+/g, ' ');
+  const head = env.GITHUB_SHA ? [`# commit ${one(env.GITHUB_SHA)}\n`, `# ref ${one(env.GITHUB_REF ?? '')}\n`] : [];
+  return [...head, ...built.map(b => `${b.sha256}  ${b.name}\n`)].join('');
+}
+
 function main(argv, { print = (l) => process.stdout.write(l + '\n'), env = process.env } = {}) {
   const dest = path.resolve(argv[0] ?? path.join(ROOT, 'dist'));
   const { name, version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -248,7 +259,7 @@ function main(argv, { print = (l) => process.stdout.write(l + '\n'), env = proce
     print(`\nFAILED:\n${problems.join('\n')}`);
     return 1;
   }
-  const sums = built.map(b => `${b.sha256}  ${b.name}\n`).join('');
+  const sums = sumsText(built, env);
   fs.writeFileSync(path.join(dest, 'SHA256SUMS'), sums);
   print(`\nall three packages carry the same out/\n\nSHA256SUMS\n${sums}`);
   if (env.GITHUB_STEP_SUMMARY) {
@@ -269,4 +280,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { TARGETS, packageName, readZip, compiledHashes, checkPackage, sameOut, main };
+module.exports = { TARGETS, packageName, readZip, compiledHashes, checkPackage, sameOut, sumsText, main };

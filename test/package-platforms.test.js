@@ -199,3 +199,34 @@ test('npm run package builds the per-platform packages, not one package with bot
   const { scripts } = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
   assert.equal(scripts.package, 'node scripts/package-platforms.js dist');
 });
+
+test('SHA256SUMS starts with the commit and ref as comment lines, which sha256sum -c skips', (t) => {
+  const os = require('os');
+  const cp = require('child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-sums-'));
+  try {
+    const names = ['gpu-monitor-win32-x64-0.4.0.vsix', 'gpu-monitor-0.4.0.vsix'];
+    const built = names.map((name, i) => {
+      fs.writeFileSync(path.join(dir, name), `package ${i}`);
+      return { name, sha256: sha(`package ${i}`) };
+    });
+    const commit = '0123456789abcdef0123456789abcdef01234567';
+    const text = pack.sumsText(built, { GITHUB_SHA: commit, GITHUB_REF: 'refs/heads/build/0.4.0' });
+    assert.equal(text, `# commit ${commit}\n# ref refs/heads/build/0.4.0\n${built[0].sha256}  ${names[0]}\n${built[1].sha256}  ${names[1]}\n`);
+    // Outside CI there is nothing to name, so no comment lines.
+    assert.equal(pack.sumsText(built, {}), `${built[0].sha256}  ${names[0]}\n${built[1].sha256}  ${names[1]}\n`);
+    // A line break in a value cannot add a line.
+    assert.equal(pack.sumsText([], { GITHUB_SHA: commit, GITHUB_REF: 'refs/heads/a\nb' }), `# commit ${commit}\n# ref refs/heads/a b\n`);
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS'), text);
+    const r = cp.spawnSync('sha256sum', ['-c', '--strict', 'SHA256SUMS'], { cwd: dir, encoding: 'utf8' });
+    if (r.error) {
+      t.skip('sha256sum is not installed here');
+      return;
+    }
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout, names.map(n => `${n}: OK\n`).join(''));
+  }
+  finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
