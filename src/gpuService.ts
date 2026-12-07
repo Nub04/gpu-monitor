@@ -102,12 +102,6 @@ interface End {
 }
 
 /**
- * The only environment variables the on-machine build sees, in capitals since Windows
- * compares them without case. ProgramFiles, ProgramFiles(x86) and the like are let
- * through by their prefix. OS (Windows_NT) is MSBuild's $(OS) on Windows: without it
- * the Native AOT targets stop with "Cross-OS native compilation is not supported".
- */
-/**
  * Text from other programs (process descriptions, GPU names, error output) on one line:
  * control characters and Unicode line breaks become a space, so the text cannot start
  * what looks like a new log line.
@@ -116,8 +110,14 @@ export function oneLine(s: unknown): string {
   return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
 }
 
+/**
+ * The only environment variables the on-machine build takes from the extension's own,
+ * in capitals since Windows compares them without case. ProgramFiles,
+ * ProgramFiles(x86) and the like are let through by their prefix. OS is not on the
+ * list: buildEnv() sets it to Windows_NT itself.
+ */
 const BUILD_ENV = new Set(['SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PATH',
-  'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS']);
+  'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS']);
 
 interface Conf {
   interval: number;
@@ -733,7 +733,9 @@ export class GpuService implements vscode.Disposable {
    * environment variable into a property (DirectoryBuildPropsPath, RestoreSources,
    * CustomBeforeMicrosoftCommonTargets and many more), so no list of names to remove
    * could be complete. NuGet's download cache goes into the work folder, so that it is
-   * not shared with other builds of this user.
+   * not shared with other builds of this user. OS is MSBuild's $(OS) on Windows, and
+   * without it the Native AOT targets stop with "Cross-OS native compilation is not
+   * supported", so it is set to the value Windows gives it rather than passed on.
    */
   private buildEnv(work: string): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
@@ -745,7 +747,7 @@ export class GpuService implements vscode.Disposable {
     }
     return {
       ...env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1', DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1', DOTNET_CLI_UI_LANGUAGE: 'en',
-      NUGET_HTTP_CACHE_PATH: path.join(work, 'nuget-http-cache')
+      NUGET_HTTP_CACHE_PATH: path.join(work, 'nuget-http-cache'), OS: 'Windows_NT'
     };
   }
   private spawnNative(exe: string, epoch: number, what: string): void {

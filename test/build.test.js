@@ -12,12 +12,12 @@ const { service } = require('./support/load');
 const stub = require('./support/vscode');
 
 // The variables the build may see (finding 1), compared without case as Windows does.
-// OS is MSBuild's $(OS) on Windows, which the Native AOT targets check.
 const ALLOWED = new Set(['SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA',
-  'PATH', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS']);
-// The ones the extension sets itself.
+  'PATH', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS']);
+// The ones the extension sets itself. OS is MSBuild's $(OS) on Windows, which the
+// Native AOT targets check, so it is set to Windows_NT rather than passed on.
 const SET = new Set(['DOTNET_CLI_TELEMETRY_OPTOUT', 'DOTNET_NOLOGO', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE', 'DOTNET_CLI_UI_LANGUAGE',
-  'NUGET_HTTP_CACHE_PATH']);
+  'NUGET_HTTP_CACHE_PATH', 'OS']);
 // Each of these changes what MSBuild or NuGet loads or where it looks.
 const HOSTILE = {
   DirectoryBuildPropsPath: 'X:\\evil\\Directory.Build.props',
@@ -78,7 +78,8 @@ async function build(aotWorks) {
     setImmediate(cb, null, '', '');
   };
   try {
-    const extra = { ProgramW6432: pf, windir: 'C:\\Windows', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', OS: 'Windows_NT', ...HOSTILE };
+    // OS set to anything else must not reach the build.
+    const extra = { ProgramW6432: pf, windir: 'C:\\Windows', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', OS: 'Unix', ...HOSTILE };
     const exe = await withEnv(extra, () => svc.buildCollector());
     return { exe, calls, log: mod.vscode.log };
   }
@@ -114,6 +115,7 @@ test('the build sees only the allowed variables', async () => {
     assert.equal(get(c.env, 'windir'), 'C:\\Windows');
     assert.equal(get(c.env, 'ProgramFiles(x86)'), 'C:\\Program Files (x86)');
     assert.equal(get(c.env, 'OS'), 'Windows_NT');
+    assert.deepStrictEqual(Object.keys(c.env).filter(k => k.toUpperCase() === 'OS'), ['OS'], 'one OS variable');
     assert.equal(c.env.DOTNET_CLI_TELEMETRY_OPTOUT, '1');
   }
 });
