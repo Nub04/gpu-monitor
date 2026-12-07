@@ -47,7 +47,9 @@ function linkerFromLog(text) {
  * the Visual Studio found, and the tools folder (before the #) that link.exe is taken from.
  */
 function linkerFromCache(text) {
-  const value = (key) => new RegExp(`^${key}=(.*)$`, 'm').exec(String(text))?.[1]?.trim();
+  // MSBuild writes it as UTF-8 with a byte order mark.
+  const body = String(text).replace(/^\ufeff/, '');
+  const value = (key) => new RegExp(`^${key}=(.*)$`, 'm').exec(body)?.[1]?.trim();
   const tools = value('_FindVCVarsallOutput')?.split('#')[0];
   if (!tools) {
     return undefined;

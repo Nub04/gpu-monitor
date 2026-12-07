@@ -115,6 +115,8 @@ test('the linker lookup the build caches names the tools folder and Visual Studi
   assert.deepStrictEqual(info.linkerFromCache(cache), {
     linker: LINKER, vsVersion: '17.14.36717.8', vsPath: 'C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise'
   });
+  // MSBuild writes the file as UTF-8 with a byte order mark, before the first line.
+  assert.deepStrictEqual(info.linkerFromCache('\ufeff' + cache), info.linkerFromCache(cache));
   assert.equal(info.linkerFromCache('VSInstallationVersion=17.14.36717.8'), undefined);
 });
 
