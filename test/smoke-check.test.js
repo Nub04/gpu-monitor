@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { checkLog, checkHostLog } = require('./smoke/check');
+const { checkLog, checkHostLog, snapshotsReady, snapshotProblems } = require('./smoke/check');
 
 const at = (s) => `[2026-01-01T00:00:00.000Z] ${s}`;
 const log = (...lines) => lines.map(at).join('\n') + '\n';
@@ -54,6 +54,37 @@ test('macOS and Linux: polling, with nothing failed', () => {
   assert.deepStrictEqual(checkLog(poll('darwin'), { collector: 'poll', platform: 'darwin' }), []);
   assert.match(checkLog(poll('linux'), { collector: 'poll', platform: 'darwin' }).join('\n'), /Show Log does not say "collector: polling \(darwin\)"/);
   assert.match(checkLog(log('collector start failed: boom') + poll('linux'), { collector: 'poll', platform: 'linux' }).join('\n'), /collector start failed: boom/);
+});
+
+const native = (source) => ({ collector: 'native', source, adapters: [] });
+
+test('Windows snapshots: the bundled helper must send one with counter data (source pdh)', () => {
+  const ok = { count: 3, latest: native('pdh'), pdh: 1, sources: ['pdh'] };
+  assert.equal(snapshotsReady(ok, X64), true);
+  assert.deepStrictEqual(snapshotProblems(ok, X64, 60000), []);
+  // Two snapshots, both without counter data: not ready, and the problem says so.
+  const dxgi = { count: 5, latest: native('dxgi'), pdh: 0, sources: ['dxgi'] };
+  assert.equal(snapshotsReady(dxgi, X64), false);
+  assert.match(snapshotProblems(dxgi, X64, 60000).join('\n'), /no snapshot with GPU counter data \(source pdh\) within 60 s; the snapshots seen had source dxgi/);
+  // Too few snapshots.
+  const one = { count: 1, latest: native('dxgi'), pdh: 0, sources: ['dxgi'] };
+  assert.equal(snapshotsReady(one, X64), false);
+  assert.match(snapshotProblems(one, X64, 60000).join('\n'), /1 snapshot\(s\) published within 60 s, 2 needed/);
+  // Counter data from another collector is not the bundled helper's.
+  const legacy = { count: 3, latest: { collector: 'legacy', source: 'pdh', adapters: [] }, pdh: 0, sources: ['pdh'] };
+  assert.equal(snapshotsReady(legacy, X64), false);
+  assert.match(snapshotProblems(legacy, X64, 60000).join('\n'), /the latest snapshot came from the legacy collector, not native/);
+  // Nothing seen at all.
+  assert.match(snapshotProblems({ count: 0, pdh: 0, sources: [] }, X64, 60000).join('\n'), /0 snapshot\(s\) published within 60 s, 2 needed, and none seen after the test started watching/);
+});
+
+test('macOS and Linux snapshots: one polled snapshot is enough', () => {
+  const linux = { collector: 'poll', platform: 'linux' };
+  const seen = { count: 1, latest: { collector: 'poll', source: null, adapters: [] }, pdh: 0, sources: [null] };
+  assert.equal(snapshotsReady(seen, linux), true);
+  assert.deepStrictEqual(snapshotProblems(seen, linux, 60000), []);
+  assert.equal(snapshotsReady({ count: 0, pdh: 0, sources: [] }, linux), false);
+  assert.match(snapshotProblems({ count: 2, latest: native('pdh'), pdh: 1, sources: ['pdh'] }, linux, 60000).join('\n'), /came from the native collector, not poll/);
 });
 
 const host = (...entries) => entries.join('\n') + '\n';

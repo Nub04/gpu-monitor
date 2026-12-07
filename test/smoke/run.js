@@ -9,8 +9,8 @@
 // Downloads the current stable VS Code into .vscode-test/, installs the package into a
 // profile of its own there (extensions, user data, logs) and starts VS Code with
 // suite.js as its test. On Windows the package must be the one for this CPU, and the
-// bundled helper must start and give its second snapshot, the first that counts as
-// working. On macOS and Linux the universal package must activate and poll. Prints the
+// bundled helper must start, give its second snapshot, the first that counts as
+// working, and a snapshot with GPU counter data. On macOS and Linux the universal package must activate and poll. Prints the
 // extension's log and what was seen, and adds a line to the job summary in CI. Linux
 // needs a display: run it under xvfb-run.
 const crypto = require('crypto');
@@ -125,7 +125,8 @@ async function main(argv) {
     }
     if (r) {
       console.log(`\nVS Code ${r.vscode} (${r.platform}-${r.arch}), extension ${r.version ?? '?'} from ${r.extensionPath ?? '?'}`);
-      console.log(`snapshots published: ${r.snapshots ?? '?'}; latest: ${JSON.stringify(r.latest ?? null)}`);
+      console.log(`snapshots published: ${r.snapshots ?? '?'}; with GPU counter data from the bundled helper: ${r.counterSnapshots ?? '?'}; sources seen: ${(r.sources ?? []).map(String).join(', ') || 'none'}`);
+      console.log(`latest: ${JSON.stringify(r.latest ?? null)}`);
       console.log(`log file: ${r.logFile ?? 'not found'}\n--- GPU Monitor log ---\n${(r.log ?? '').trim()}\n--- end of log ---`);
       console.log(r.problems.length ? `PROBLEMS:\n${r.problems.join('\n')}` : 'no problems');
     }
@@ -136,6 +137,7 @@ async function main(argv) {
       const ok = !failure && r && !r.problems.length;
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [`### Smoke test: ${path.basename(vsix)} on ${process.platform}-${process.arch}`, '',
         `- VS Code: ${r?.vscode ?? '?'}`, `- Installed as: ${installed ?? '?'}`, `- Snapshots published: ${r?.snapshots ?? '?'}`,
+        `- With GPU counter data from the bundled helper: ${r?.counterSnapshots ?? '?'}`,
         `- Latest snapshot: ${r?.latest ? `${r.latest.collector} collector, source ${r.latest.source}, adapters: ${r.latest.adapters.join(', ') || 'none'}` : 'none'}`,
         `- Status line: ${(r?.log ?? '').split(/\r?\n/).filter(l => /\] collector: /.test(l)).pop()?.replace(/^\[[^\]]*\] /, '') ?? 'none'}`,
         `- Result: ${ok ? 'passed' : `failed: ${[failure, ...(r?.problems ?? [])].filter(Boolean).join('; ')}`}`, ''].join('\n') + '\n');

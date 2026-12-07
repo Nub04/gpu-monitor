@@ -1,8 +1,9 @@
 'use strict';
 // Runs inside the VS Code that test/smoke/run.js starts, with the packaged extension
 // installed in a profile of its own. It checks that the installed extension activates,
-// collects, and on Windows runs the bundled helper until it counts as working, then
-// writes what it saw to a file for run.js to print. Nothing here is in the package.
+// collects, and on Windows runs the bundled helper until it counts as working and has
+// sent a snapshot with GPU counter data (source pdh), then writes what it saw to a file
+// for run.js to print. Nothing here is in the package.
 //
 // Snapshots are counted by GpuDashboardPanel.stamp, which the extension raises for every
 // snapshot it publishes, from activation on. The module is the one the extension loaded
@@ -11,7 +12,7 @@
 const vscode = require('vscode');
 const fs = require('fs');
 const path = require('path');
-const { checkLog, checkHostLog } = require('./check');
+const { checkLog, checkHostLog, snapshotsReady, snapshotProblems } = require('./check');
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const same = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
@@ -79,26 +80,26 @@ async function check(cfg, report) {
     return;
   }
   const record = P.record;
+  let pdh = 0;
+  const sources = new Set();
   P.record = function (snap) {
     report.latest = {
       collector: snap?.collector, source: snap?.source ?? null, sampleMs: snap?.sampleMs ?? null,
       adapters: (snap?.adapters ?? []).map(a => String(a?.name ?? '?'))
     };
+    sources.add(report.latest.source);
+    if (snap?.collector === 'native' && snap?.source === 'pdh') {
+      pdh++;
+    }
     return record.call(this, snap);
   };
-  // The bundled helper counts as working at its second snapshot; polling needs one.
-  const need = cfg.expect.collector === 'bundled' ? 2 : 1;
-  await until(() => P.stamp >= need && report.latest, cfg.waitMs);
+  // On Windows: the second snapshot (working) and one with GPU counter data (check.js).
+  const seen = () => ({ count: P.stamp, latest: report.latest, pdh, sources: [...sources] });
+  await until(() => snapshotsReady(seen(), cfg.expect), cfg.waitMs);
   report.snapshots = P.stamp;
-  if (P.stamp < need || !report.latest) {
-    problems.push(`${P.stamp} snapshot(s) published within ${cfg.waitMs / 1000} s, ${need} needed${report.latest ? '' : ', and none seen after the test started watching'}`);
-  }
-  else {
-    const want = cfg.expect.collector === 'bundled' ? 'native' : 'poll';
-    if (report.latest.collector !== want) {
-      problems.push(`the latest snapshot came from the ${report.latest.collector} collector, not ${want}`);
-    }
-  }
+  report.counterSnapshots = pdh;
+  report.sources = [...sources];
+  problems.push(...snapshotProblems(seen(), cfg.expect, cfg.waitMs));
   await vscode.commands.executeCommand('gpuMonitor.showLog');
   // The output channel is written to a file in the logs folder, a little after the fact.
   let text = '';

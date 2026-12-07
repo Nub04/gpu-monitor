@@ -48,6 +48,38 @@ function checkLog(text, expect) {
 }
 
 /**
+ * The snapshots seen inside VS Code: { count, latest, pdh, sources }. count is every
+ * snapshot the extension published (GpuDashboardPanel.stamp), latest the last one seen,
+ * pdh how many came from the bundled helper (collector 'native') with source 'pdh', the
+ * Windows GPU counters, and sources the distinct sources seen. On Windows the bundled
+ * helper must have sent its second snapshot, which makes it count as working, and one with
+ * counter data. Elsewhere one polled snapshot is enough.
+ */
+function snapshotsReady(seen, expect) {
+  return expect.collector === 'bundled'
+    ? seen.count >= 2 && seen.pdh >= 1 && seen.latest?.collector === 'native'
+    : seen.count >= 1 && !!seen.latest;
+}
+
+/** What is missing from the snapshots after waiting waitMs. */
+function snapshotProblems(seen, expect, waitMs) {
+  const within = `within ${waitMs / 1000} s`;
+  const need = expect.collector === 'bundled' ? 2 : 1;
+  const problems = [];
+  if (seen.count < need || !seen.latest) {
+    problems.push(`${seen.count} snapshot(s) published ${within}, ${need} needed${seen.latest ? '' : ', and none seen after the test started watching'}`);
+  }
+  const want = expect.collector === 'bundled' ? 'native' : 'poll';
+  if (seen.latest && seen.latest.collector !== want) {
+    problems.push(`the latest snapshot came from the ${seen.latest.collector} collector, not ${want}`);
+  }
+  if (expect.collector === 'bundled' && seen.latest && !seen.pdh) {
+    problems.push(`no snapshot with GPU counter data (source pdh) ${within}; the snapshots seen had source ${seen.sources.map(String).join(', ') || 'none'}, so this runner's Windows may give the helper no GPU counters`);
+  }
+  return problems;
+}
+
+/**
  * Errors in the extension host's log that concern this extension: an entry logged as
  * [error] that names the extension id or the installed folder (which starts with the id
  * in lower case), anywhere in the entry, its stack included.
@@ -67,4 +99,4 @@ function checkHostLog(text, id) {
     .map(e => `the extension host logged an error for this extension: ${e.slice(0, 6).join(' | ').trim()}`);
 }
 
-module.exports = { checkLog, checkHostLog };
+module.exports = { checkLog, checkHostLog, snapshotsReady, snapshotProblems };
