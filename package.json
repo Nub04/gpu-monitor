@@ -189,6 +189,7 @@
 		"watch": "tsc -watch -p ./",
 		"test": "npm run compile && node --test test/*.test.js",
 		"bench": "node bench/poll-cost.js",
+		"soak": "npm run compile && node --expose-gc scripts/soak.js",
 		"package": "node scripts/package-platforms.js dist"
 	},
 	"devDependencies": {

@@ -5,12 +5,25 @@
 
 const Module = require('module');
 
+// Listeners registered and not yet disposed, over every emitter of every stand-in. The
+// soak script (scripts/soak.js) reads it to see that nothing is left registered.
+let live = 0;
+
 class EventEmitter {
   constructor() {
     this.listeners = new Set();
     this.event = (fn) => {
+      if (!this.listeners.has(fn)) {
+        live++;
+      }
       this.listeners.add(fn);
-      return { dispose: () => this.listeners.delete(fn) };
+      return {
+        dispose: () => {
+          if (this.listeners.delete(fn)) {
+            live--;
+          }
+        }
+      };
     };
   }
   fire(v) {
@@ -19,6 +32,7 @@ class EventEmitter {
     }
   }
   dispose() {
+    live -= this.listeners.size;
     this.listeners.clear();
   }
 }
@@ -103,6 +117,7 @@ function create() {
     panels,
     log: [],
     answer: undefined,
+    commandCount: () => commands.size,
     setFocused(focused) {
       vscode.window.state.focused = focused;
       windowState.fire({ focused });
@@ -149,4 +164,4 @@ function context(root) {
   };
 }
 
-module.exports = { install, context, EventEmitter };
+module.exports = { install, context, EventEmitter, liveListeners: () => live };
