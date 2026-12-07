@@ -62,6 +62,8 @@ async function publish(text) {
   made.push(svc);
   svc.backend = 'native';
   svc.helper = 'bundled';
+  // Builds of earlier versions are not looked for in the shared temp folder.
+  svc.tidied = true;
   // No nvidia-smi is looked for or started.
   svc.nv.exe = null;
   svc.nv.start = () => { };

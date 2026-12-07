@@ -1025,8 +1025,8 @@ for (const code of ['UNKNOWN', 'EPERM', 'EACCES']) {
       assert.match(said[0], /the helper in this package is not signed/);
       assert.match(said[0], /The PowerShell collector runs instead/);
       assert.doesNotMatch(said[0], /turn (it|Smart App Control) off/i);
-      // Before the next collector starts, so the log reads in order.
-      assert.ok(t.log().indexOf(said[0]) < t.log().findIndex(l => /PowerShell collector started/.test(l)));
+      // Once the next collector has started, so that it names the one that runs.
+      assert.ok(t.log().indexOf(said[0]) > t.log().findIndex(l => /PowerShell collector started/.test(l)));
       // A restart by hand tries the helper again; it is refused again, and the
       // explanation is not repeated.
       t.svc.restart();
@@ -1075,5 +1075,20 @@ test('a bundled helper that fails to start for another reason is not put down to
   assert.equal(t.count(/bundled helper could not be started \(ENOMEM\); it is not tried again/), 1, t.log().join('\n'));
   assert.equal(t.count(/refused/), 0);
   assert.equal(t.count(EXPLAINED), 0);
+  t.svc.dispose();
+});
+
+test('when the next collector is refused too, nothing is said to run instead yet', async () => {
+  const t = make(RUNS);
+  const undo = spawnAs({ [t.p.exe]: 'UNKNOWN', [t.builtExe]: 'UNKNOWN' });
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(/helper built on this machine could not be started \(UNKNOWN\)/) === 1), t.log().join('\n'));
+  }
+  finally {
+    undo();
+  }
+  assert.equal(t.count(EXPLAINED), 0, t.log().join('\n'));
+  assert.equal(t.count(/runs instead/), 0);
   t.svc.dispose();
 });

@@ -121,9 +121,10 @@ export function oneLine(s: unknown): string {
 
 /**
  * The codes Node reports when Windows refuses to start a program, as libuv maps the
- * Windows errors: UNKNOWN (among others, an Application Control policy block, error
- * 4551, and an AppLocker block, error 1260), EPERM (access denied) and EACCES
- * (elevation required, or the file cannot be opened).
+ * Windows errors: UNKNOWN for any error libuv has no name for, among them error 4551,
+ * "An Application Control policy has blocked this file" (seen with Smart App Control in
+ * Windows Sandbox); EPERM for access denied; EACCES for elevation required or a file
+ * that cannot be opened. Only UNKNOWN has been seen for a blocked helper.
  */
 const REFUSED = new Set(['UNKNOWN', 'EPERM', 'EACCES']);
 
@@ -269,8 +270,8 @@ export class GpuService implements vscode.Disposable {
    */
   private bundledFailed: string | undefined;
   /**
-   * Set when Windows refused to start the bundled helper, until the next collector
-   * starts: then the log says why Windows does that and which collector runs instead.
+   * Set when Windows refused to start the bundled helper, until another collector has
+   * started: then the log says why Windows does that and which collector runs instead.
    */
   private refusedCode: string | undefined;
   /** Whether that has been said in this session. restart() leaves it set, so it is said once. */
@@ -932,11 +933,6 @@ export class GpuService implements vscode.Disposable {
    * Either way the next collector is tried, through ended().
    */
   private launch(file: string, args: string[], options: cp.SpawnOptions, epoch: number, what: string, firstMs: number): void {
-    if (this.refusedCode && what !== 'bundled helper') {
-      this.log(`Windows refused to start the bundled helper (${this.refusedCode}). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`);
-      this.refusedCode = undefined;
-      this.refusalExplained = true;
-    }
     let child: cp.ChildProcess;
     try {
       child = cp.spawn(file, args, options);
@@ -1015,6 +1011,11 @@ export class GpuService implements vscode.Disposable {
       return;
     }
     this.log(`${what} started (pid ${child.pid}${this.wantProcesses ? ', process detail' : ''})`);
+    if (this.refusedCode && what !== 'bundled helper') {
+      this.log(`Windows refused to start the bundled helper (${this.refusedCode}). Smart App Control or another application control policy, such as AppLocker, does this to programs that are not signed, and the helper in this package is not signed. The ${what} runs instead.`);
+      this.refusedCode = undefined;
+      this.refusalExplained = true;
+    }
     if (firstMs) {
       arm(firstMs, { why: 'silent', ms: firstMs }, 'first-snapshot');
     }
