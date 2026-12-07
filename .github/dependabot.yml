@@ -11,3 +11,11 @@ updates:
     ignore:
       # Must not be newer than engines.vscode in package.json.
       - dependency-name: "@types/vscode"
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
