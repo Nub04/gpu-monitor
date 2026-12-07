@@ -2,7 +2,7 @@
 	"name": "gpu-monitor",
 	"displayName": "GPU Monitor",
 	"description": "Live GPU monitoring for integrated and discrete GPUs: load, engines, VRAM, temperature, power, clocks and a per-process table with real program names, including programs inside WSL.",
-	"version": "0.3.8",
+	"version": "0.4.0",
 	"publisher": "Nub04",
 	"author": "Nub04",
 	"license": "MIT",
@@ -103,7 +103,7 @@
 					"type": "boolean",
 					"default": true,
 					"scope": "application",
-					"description": "Windows: build the collector as a Native AOT program, which starts faster and uses less memory. The first build downloads Microsoft's ILCompiler package from nuget.org and needs the Visual Studio C++ build tools. If it fails, or with this turned off, a normal .NET program is built with no download."
+					"description": "Windows: used only when the bundled helper cannot run and the helper is built on this machine with the installed .NET SDK. Build it as a Native AOT program, which starts faster and uses less memory. That build downloads Microsoft's ILCompiler package from nuget.org the first time and needs the Visual Studio C++ build tools. If it fails, or with this turned off, a normal .NET program is built with no download."
 				},
 				"gpuMonitor.nvidia.allowSleep": {
 					"type": "boolean",

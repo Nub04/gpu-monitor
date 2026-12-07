@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+- On Windows the extension comes with a ready-built helper, `gpumon.exe` (Native AOT, about 1.1 MB), for x64 and Arm, so the .NET SDK is no longer needed. It runs only if its SHA-256 matches the value recorded in the extension and its folder holds nothing else. This is checked before every start. If it is refused, blocked (for example by Smart App Control or AppLocker) or exits before its first reading, the extension builds the helper on your machine as before, and failing that uses the PowerShell collector. Show Log names the collector in use and why the bundled helper was not used.
+- Measured on one laptop (2-second interval, one minute, the collector process alone): the helper used 3 MB working set, 7 MB private memory and 0.2 s of CPU, with its first reading after 0.2 s. The PowerShell collector used 110 MB, 91 MB and 7.2 to 7.8 s, with its first reading after 1.5 to 3.7 s.
+- A collector that Windows refused to start (Node reports this as UNKNOWN or EPERM) left the extension with no collector at all. The next collector is now tried.
+- Fixes from a security review:
+  - The build on your machine sees only a short list of environment variables, since MSBuild turns every variable into a property. It no longer reuses MSBuild nodes or the compiler server.
+  - That build keeps its NuGet packages and download cache in its own work folder and uses no fallback package folders.
+  - On macOS, `system_profiler` and `ioreg` are run by absolute path.
+  - A protected process name such as `svchost` counts only for the program in System32 or SysWOW64, or for WSL's service in its folder under Program Files. Another program can no longer avoid the End button by taking such a name.
+  - Process descriptions and other names from outside the extension can no longer add lines to Show Log.
+- The readme now says what the helper's System32 rule covers: the libraries it loads while running, not the ones Windows loads when the program starts.
+- Added the MIT license file.
+
 ## 0.3.8
 
 - The extension's details page links to its GitHub repository and issue tracker.

@@ -10,4 +10,4 @@ Please report it privately, not in a public issue. On GitHub, open this reposito
 
 ## What counts
 
-It starts helper processes on your machine: the collector it builds with the .NET SDK (or a PowerShell script when it cannot), `nvidia-smi` from its known install paths, and `wsl.exe` to see Linux processes. It can end a process you choose in the dashboard, and it checks that the process is still the one in the table first. A way to make it run another program, end the wrong process, or start one without being asked is a vulnerability.
+It starts helper processes on your machine: on Windows the collector that comes with it (or, when that one cannot run, one it builds with the .NET SDK, or a PowerShell script), `nvidia-smi` from its known install paths, and `wsl.exe` to see Linux processes. It can end a process you choose in the dashboard, and it checks that the process is still the one in the table first. A way to make it run another program, end the wrong process, or start one without being asked is a vulnerability.

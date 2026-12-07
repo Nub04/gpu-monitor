@@ -23,7 +23,7 @@ You can sort the table by any column, filter it by name, PID or detail, and end 
 - `gpuMonitor.nvidia.allowSleep` (true): do not read NVIDIA sensors while the discrete GPU is asleep, and pause them after 30 s of idleness so that it can go to sleep.
 - `gpuMonitor.wsl.processLookup` (`user`): `off`, `user` or `root`. With `user`, Linux processes owned by other users, such as a service running as root, are not listed.
 - `gpuMonitor.processes.maxRows` (30): rows in the process table.
-- `gpuMonitor.collector.nativeAot` (true): build the collector as a Native AOT program.
+- `gpuMonitor.collector.nativeAot` (true): when the helper has to be built on your machine, build it as a Native AOT program.
 - `gpuMonitor.collector.efficiencyMode` (true): run the Windows collector at below-normal priority with EcoQoS.
 - `gpuMonitor.statusBar.enabled`, `gpuMonitor.statusBar.format` (`compact` or `detailed`), `gpuMonitor.statusBar.adapters` (`all`, `discrete` or `integrated`).
 - `gpuMonitor.alerts.temperatureC` and `gpuMonitor.alerts.vramPercent` (0 is off): warn once when a GPU crosses the limit, and color the status bar item until it drops back.
@@ -36,17 +36,28 @@ Commands: Show Dashboard, Pause/Resume, Restart Collector and Show Log.
 
 ## How it works
 
-On Windows the extension builds `media/gpumon.cs` once per version with the installed .NET SDK and stores the result in its global storage folder. It builds a Native AOT program first, which is one native file that starts at once and needs a few megabytes of memory. That build downloads Microsoft's ILCompiler package from nuget.org the first time and needs the Visual Studio C++ build tools. If it fails, or with `gpuMonitor.collector.nativeAot` turned off, a normal .NET program is built instead, with no download. The first build can take a minute or two, and the status bar shows "building collector" while it runs. Show Log names the kind of build that was made.
+On Windows a small helper program, `gpumon.exe`, built from `media/gpumon.cs`, collects the readings. The extension uses the first of these that works:
 
-The collector reads the GPU performance counters through PDH and is controlled over stdin, so a change of interval or opening the dashboard never restarts it. Per-process detail, the most expensive part of a sample, is collected only while the dashboard is visible, not while it sits in a background tab. A GPU's load, and a process's load, is that of its busiest engine, which is how Task Manager reports it.
+1. The helper that comes with the extension, in `bin/win-x64` or `bin/win-arm64`. It is a Native AOT program: one native file of about 1.1 MB that needs no .NET runtime. Nothing has to be installed for it, on x64 or on Arm.
+2. A helper built on your machine with the installed .NET SDK, as in earlier versions. This happens when the bundled helper is missing, fails its check (see Security notes) or cannot start. The build runs once per version and stores the result in the extension's global storage folder. It builds a Native AOT program first, which downloads Microsoft's ILCompiler package from nuget.org the first time and needs the Visual Studio C++ build tools. If that fails, or with `gpuMonitor.collector.nativeAot` turned off, a normal .NET program is built instead, with no download. The first build can take a minute or two, and the status bar shows "building collector" while it runs.
+3. The PowerShell collector, `media/gpu-collector.ps1`, when no helper can be built or started. It samples in whole seconds, has no process descriptions and reads `nvidia-smi` on every sample.
+
+If Windows will not start the bundled helper, for example under Smart App Control or AppLocker, or it exits before its first reading, the next one starts right away. The bundled helper is then not tried again until you run Restart Collector. Show Log names the collector in use and, when the bundled helper was not used, says why.
+
+What each one costs, measured on one laptop on 2026-12-06 with a 2-second interval, over one minute each, counting the collector process alone (not `nvidia-smi`):
+
+| Collector | Working set | Private memory | CPU in the first minute | First reading |
+|---|---|---|---|---|
+| Helper (`gpumon.exe`, Native AOT) | 3 MB | 7 MB | 0.2 s | 0.2 s |
+| PowerShell collector | 110 MB | 91 MB | 7.2 to 7.8 s | 1.5 to 3.7 s |
+
+The helper reads the GPU performance counters through PDH and is controlled over stdin, so a change of interval or opening the dashboard never restarts it. It exits when its stdin closes, which happens when the extension host goes away. Per-process detail, the most expensive part of a sample, is collected only while the dashboard is visible, not while it sits in a background tab. A GPU's load, and a process's load, is that of its busiest engine, which is how Task Manager reports it.
 
 NVIDIA sensors come from `nvidia-smi`, which wakes a sleeping discrete GPU, and a GPU that has been woken stays awake for minutes before Windows powers it down again. For that reason the collector reads the device power state from Windows first, and `nvidia-smi` is not started while the GPU is asleep. After 30 s without load the sensors are paused, and they return when the GPU does work. If the GPU has stayed awake for five minutes while the sensors were paused, another program is holding it, so the sensors return and the pause is not tried again for half an hour. No decision is taken from a single power reading, only from a state that has held for a while. The card shows "Sensors paused" or "Asleep" during these periods, and load and memory stay live because they come from the Windows counters. Show Log lists the power state at start and each change, names the busiest process whenever load brings the sensors back, and once an hour sums up how long the GPU was awake and which processes used it. Each GPU card also shows its busiest process.
 
 The lookup inside WSL runs only while the WSL virtual machine is doing GPU work, at most every 20 s, because each lookup counts as activity in the distribution and would stop an idle one from shutting down.
 
-Ending a process from the dashboard goes through the collector, which opens the process, compares its creation time with the one in the table and only then ends it. A PID that has been reused in the meantime is refused. On Linux, and for Linux processes inside WSL, the start time from `/proc` is compared the same way. Nothing is ended while monitoring is paused, while the collector is not running or when the table is out of date, and the extension host, the VS Code window behind it and any process running VS Code's own executable, such as its GPU process, are refused. The PowerShell fallback collector reports neither creation times nor program paths, so while it is running nothing can be ended from the dashboard. Ending a process inside WSL needs `sed` and `cut` in the distribution, and runs as its default user, so with `gpuMonitor.wsl.processLookup` set to `root` a process of another user is listed but cannot be ended.
-
-If there is no .NET SDK, or the collector cannot be started, for example under Smart App Control or AppLocker, the extension falls back to `media/gpu-collector.ps1`, the older PowerShell collector. It samples in whole seconds, has no process descriptions and reads `nvidia-smi` on every sample. Show Log reports which collector is running.
+Ending a process from the dashboard goes through the helper, which opens the process, compares its creation time with the one in the table and only then ends it. A PID that has been reused in the meantime is refused. On Linux, and for Linux processes inside WSL, the start time from `/proc` is compared the same way. Nothing is ended while monitoring is paused, while the collector is not running or when the table is out of date, and the extension host, the VS Code window behind it and any process running VS Code's own executable, such as its GPU process, are refused. A protected name such as `svchost` counts only for the program in System32 or SysWOW64, or for WSL's service in its folder under Program Files, so another program cannot avoid the End button by taking such a name. The PowerShell fallback collector reports neither creation times nor program paths, so while it is running nothing can be ended from the dashboard. Ending a process inside WSL needs `sed` and `cut` in the distribution, and runs as its default user, so with `gpuMonitor.wsl.processLookup` set to `root` a process of another user is listed but cannot be ended.
 
 On Linux, including a VS Code window connected to WSL, the extension reads `nvidia-smi` and the amdgpu sysfs files, and on macOS it reads `ioreg`. As on Windows, a focused window keeps one `nvidia-smi` running in loop mode instead of starting one per sample, and a background window makes one-shot calls at the slower rate. On Linux each sample is taken when a reading arrives, so the status bar and alerts are never a whole interval behind. On Windows the background `nvidia-smi` reading and the collector run on separate timers, so in a background window the NVIDIA temperature and power can be up to one slow interval old. Without `nvidia-smi` on PATH or in `/usr/lib/wsl/lib`, none is started; the one found is also used for the process list.
 
@@ -61,14 +72,18 @@ Both were already small next to reading the collector's JSON line (about 11 µs 
 
 ## Security notes
 
-The collector is built into a folder that your own user account can write to. It loads system libraries from System32 only. Before every start its folder is compared with a recorded list of files and hashes, and a changed, missing or extra file means the folder is rebuilt instead of run. The build ignores MSBuild, NuGet and SDK settings from parent folders. None of this protects against another program already running under your account, which could also change the extension itself.
+The bundled helper runs only when its SHA-256 matches the value recorded in the extension's own compiled code, and only from a folder that holds nothing but `gpumon.exe`. The check runs right before every start, restarts included, and its result is never kept. If it fails, the extension uses the next collector and Show Log says why. This catches a damaged or replaced file, and a file that is not the one this version was released with. It is not a signature: the helper is not code-signed, and a program already running under your account could change the extension itself, including the recorded hash.
 
-Names of GPUs, processes and WSL distributions come from outside the extension. They are escaped before they reach the dashboard, the tooltip or a notification.
+The helper tells Windows to load the libraries it calls, such as `dxgi.dll` and `pdh.dll`, from System32 only. That does not cover the libraries Windows loads when the program starts, before any of its code runs. Most of those always come from System32, but for some (in the current Native AOT build, `bcrypt.dll` and `version.dll`) Windows looks in the program's own folder first. This is why the helper's folder must hold nothing else.
+
+A helper built on your machine goes into a folder that your own user account can write to. Before every start that folder is compared with a recorded list of files and hashes, and a changed, missing or extra file means the folder is rebuilt instead of run. The build ignores MSBuild, NuGet and SDK settings from parent folders, sees only a short list of environment variables, and keeps its NuGet packages and download cache in its own work folder. None of this protects against another program already running under your account, which could also change the extension itself.
+
+Names of GPUs, processes and WSL distributions come from outside the extension. They are escaped before they reach the dashboard, the tooltip or a notification, and line breaks and other control characters are turned into spaces before they reach the log.
 
 ## Install
 
 ```
-code --install-extension gpu-monitor-0.3.8.vsix
+code --install-extension gpu-monitor-0.4.0.vsix
 ```
 
 Temperature, power and clocks for Intel and AMD GPUs on Windows are not available without a kernel driver, so those cards show load and memory only.
@@ -78,7 +93,9 @@ Temperature, power and clocks for Intel and AMD GPUs on Windows are not availabl
 ```
 npm install
 npm test          # compiles, then runs the tests with node --test
-npx @vscode/vsce package --no-dependencies --skip-license
+npx @vscode/vsce package --no-dependencies
 ```
+
+A build from source carries no bundled helper. `src/helperHashes.ts` is empty in git, so on Windows such a build builds the helper on your machine, as before 0.4.0. A release build puts each helper at `bin/<rid>/gpumon.exe` and runs `node scripts/write-helper-hashes.js .` before it compiles, which records their SHA-256 in `src/helperHashes.ts`.
 
 `npm run bench -- out focused 30` measures what the extension costs on Linux or WSL: processes started per minute, CPU of the extension and of the processes it starts, and memory. The other scenarios are `background`, `dashboard` and `hidden-dashboard`.
