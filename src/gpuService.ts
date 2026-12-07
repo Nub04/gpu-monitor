@@ -127,6 +127,53 @@ export function oneLine(s: unknown): string {
  */
 const REFUSED = new Set(['UNKNOWN', 'EPERM', 'EACCES']);
 
+/**
+ * The adapters of a helper snapshot to list: the ones the PowerShell collector lists for
+ * the same adapter set (Get-Snapshot in media/gpu-collector.ps1), in the same order.
+ *
+ * DXGI also lists copies of a GPU under its name, such as the display-only and Remote
+ * Display adapters in Windows Sandbox. The GPU counters never name a copy. An adapter is
+ * listed when its name is listed once, or when the counters name it (the helper gives it
+ * a load then; it gives null for an adapter the counters did not name). Of several with
+ * one name that the counters do not name, the first is listed. The helper itself hides a
+ * copy once the counters name a same-named adapter, but not in its first snapshot nor
+ * when the counters name no GPU at all, as in Windows Sandbox.
+ *
+ * In a snapshot with counter data (not the first, source 'dxgi'), a listed adapter the
+ * counters did not name gets 0% load, as the PowerShell collector gives it: it reads no
+ * engine for it and starts from 0. The adapters keep the helper's ids.
+ */
+export function listLikePowerShell(adapters: Adapter[], counters: boolean): Adapter[] {
+  const live = (a: Adapter) => a.util !== null && a.util !== undefined;
+  const count = new Map<string, number>();
+  for (const a of adapters) {
+    count.set(a.name, (count.get(a.name) ?? 0) + 1);
+  }
+  const keep = new Set<Adapter>();
+  const names = new Set<string>();
+  for (const a of adapters) {
+    if (count.get(a.name) === 1 || live(a)) {
+      keep.add(a);
+      names.add(a.name);
+    }
+  }
+  for (const a of adapters) {
+    if (!keep.has(a) && !names.has(a.name)) {
+      keep.add(a);
+      names.add(a.name);
+    }
+  }
+  const listed = adapters.filter(a => keep.has(a));
+  if (counters) {
+    for (const a of listed) {
+      if (!live(a)) {
+        a.util = 0;
+      }
+    }
+  }
+  return listed;
+}
+
 /** The files the on-machine build compiles, from media/. */
 const BUILD_SOURCES = ['gpumon.cs', 'gpumon.csproj'];
 
@@ -1102,6 +1149,8 @@ export class GpuService implements vscode.Disposable {
   private handle(snap: Snapshot): void {
     snap.collector = this.backend;
     if (this.backend === 'native') {
+      // Before the NVIDIA rules, so that a copy of the NVIDIA GPU does not reach them.
+      snap.adapters = listLikePowerShell(snap.adapters, snap.source !== 'dxgi');
       const nvidia = snap.adapters.filter(a => a.vendor === 'nvidia');
       // The first snapshot has no counter data yet, so nothing can be decided from it.
       if (nvidia.length && snap.source !== 'dxgi') {
