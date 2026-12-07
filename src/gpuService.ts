@@ -424,6 +424,10 @@ export class GpuService implements vscode.Disposable {
     }
     this.wantProcesses = enabled;
     this.procsAt = 0;
+    if (!enabled) {
+      // The Linux rows are shown only on the dashboard and read again when it is shown.
+      this.procs = [];
+    }
     if (this.backend === 'native') {
       this.send(`processes ${enabled ? 1 : 0}`);
     }

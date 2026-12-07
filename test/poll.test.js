@@ -273,3 +273,21 @@ test('stop() leaves no timer of the polling loop behind', { skip: ONLY_LINUX }, 
   svc.dispose();
   assert.deepStrictEqual(left, [], `timeouts still pending after stop(), by delay in ms: ${left.join(', ')}`);
 });
+
+test('the process list is let go when the dashboard is closed or hidden', { skip: ONLY_LINUX }, async () => {
+  smi.apps(['4321, /usr/bin/python3, 100', '4322, /usr/bin/python3, 200']);
+  const { svc, snaps } = make();
+  svc.start();
+  svc.setProcessDetail(true, true);
+  await until(() => snaps.some(s => s.processes.length === 2), 4000);
+  assert.ok(snaps.some(s => s.processes.length === 2), 'no process rows');
+  svc.setProcessDetail(false);
+  // Only the dashboard shows the rows, and they are read again when it comes back.
+  const kept = svc.procs.length;
+  const n0 = snaps.length;
+  svc.setProcessDetail(true, true);
+  await until(() => snaps.slice(n0).some(s => s.processes.length === 2), 4000);
+  svc.dispose();
+  assert.equal(kept, 0, `${kept} process rows kept with no dashboard to show them`);
+  assert.ok(snaps.slice(n0).some(s => s.processes.length === 2), 'no process rows after showing the dashboard again');
+});
