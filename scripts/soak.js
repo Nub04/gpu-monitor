@@ -10,7 +10,8 @@
 //   GPU_MONITOR_OUT=<folder> ...       another build of out/, as for the tests
 //
 //   --variants a,b       days to replay: linux, helper, idle, idle-helper (default: all)
-//   --rounds <n>         rounds for linux and helper (default 200)
+//   --rounds <n>         rounds for linux and helper (default 200); with far fewer, the
+//                        heap is still warming up in the second half and can fail
 //   --idle-rounds <n>    rounds for idle and idle-helper (default 72)
 //   --no-footprint       skip the heap after activation, after first use and after close
 //   --out <file>         also write the results as JSON
