@@ -6,7 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'media', 'gpumon.cs'), 'utf8');
+const SRC = fs.readFileSync(path.join(__dirname, '..', 'media', 'gpumon.cs'), 'utf8').replace(/\r\n/g, '\n');
 const MAIN = SRC.slice(SRC.indexOf('private static int Main('), SRC.indexOf('private static int Clamp('));
 
 test('stdin is watched before the slow start-up, so the helper exits when the extension host is gone at any point', () => {

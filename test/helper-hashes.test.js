@@ -50,7 +50,8 @@ function typeCheck(file) {
 }
 
 test('the committed table is empty, and is what the script writes for a folder without helpers', () => {
-  const text = fs.readFileSync(COMMITTED, 'utf8');
+  // A Windows checkout may have turned the line ends into CRLF; the script writes LF.
+  const text = fs.readFileSync(COMMITTED, 'utf8').replace(/\r\n/g, '\n');
   assert.match(text, /^export const HELPER_SHA256: Readonly<Record<string, string>> = \{\};$/m);
   assert.deepStrictEqual(require(path.join(OUT, 'helperHashes.js')).HELPER_SHA256, {});
   const r = run(tree({}));

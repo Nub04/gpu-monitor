@@ -89,6 +89,12 @@ async function build(aotWorks) {
   }
 }
 
+/** A variable by name, ignoring case, as Windows does. */
+const get = (env, name) => {
+  const key = Object.keys(env).find(k => k.toUpperCase() === name.toUpperCase());
+  return key === undefined ? undefined : env[key];
+};
+
 const inside = (dir, p) => {
   const rel = path.relative(dir, p);
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
@@ -103,11 +109,11 @@ test('the build sees only the allowed variables', async () => {
       assert.ok(ALLOWED.has(u) || u.startsWith('PROGRAMFILES') || SET.has(u), `variable ${k} reached the build`);
     }
     for (const k of Object.keys(HOSTILE)) {
-      assert.equal(c.env[k], undefined, k);
+      assert.equal(get(c.env, k), undefined, k);
     }
-    assert.equal(c.env.windir, 'C:\\Windows');
-    assert.equal(c.env['ProgramFiles(x86)'], 'C:\\Program Files (x86)');
-    assert.equal(c.env.OS, 'Windows_NT');
+    assert.equal(get(c.env, 'windir'), 'C:\\Windows');
+    assert.equal(get(c.env, 'ProgramFiles(x86)'), 'C:\\Program Files (x86)');
+    assert.equal(get(c.env, 'OS'), 'Windows_NT');
     assert.equal(c.env.DOTNET_CLI_TELEMETRY_OPTOUT, '1');
   }
 });
@@ -131,7 +137,7 @@ test('the build keeps its NuGet packages and download cache inside its own work 
     assert.ok(inside(c.cwd, folder[1]), `packages go to ${folder[1]}`);
     assert.match(c.nuget, /<fallbackPackageFolders>\s*<clear \/>\s*<\/fallbackPackageFolders>/);
     assert.match(c.nuget, /<packageSources>\s*<clear \/>/);
-    assert.ok(inside(c.cwd, c.env.NUGET_HTTP_CACHE_PATH), `download cache at ${c.env.NUGET_HTTP_CACHE_PATH}`);
+    assert.ok(inside(c.cwd, get(c.env, 'NUGET_HTTP_CACHE_PATH')), `download cache at ${get(c.env, 'NUGET_HTTP_CACHE_PATH')}`);
   }
   assert.ok(log.some(l => /collector built as \.NET/.test(l)), log.join('\n'));
 });

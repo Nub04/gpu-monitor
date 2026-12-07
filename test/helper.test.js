@@ -216,9 +216,9 @@ test('order: a bundled helper that cannot be started (blocked) falls through the
 });
 
 /**
- * Make the next cp.spawn of this file throw, as Node does on Windows for a program that
- * Windows refuses to start (UNKNOWN or EPERM, for example under Smart App Control or
- * AppLocker): those errors are thrown by spawn() instead of emitted as 'error'.
+ * Make cp.spawn of this file throw, as Node does for every failure to create a process
+ * except ENOENT, EACCES, EAGAIN, EMFILE and ENFILE. On Windows a file that is not a
+ * program gives UNKNOWN this way.
  */
 function refuse(file, code) {
   const cp = require('child_process');
@@ -314,6 +314,15 @@ test('order: nothing is started when the collector was stopped during the check'
   assert.equal(t.svc.child, undefined);
   assert.equal(t.count(/started \(pid/), 0);
   t.svc.dispose();
+});
+
+test('a service checks against the hash table compiled into the extension', () => {
+  const mod = service();
+  const svc = new mod.GpuService(stub.context(tmp()));
+  services.push(svc);
+  // Loaded by the service itself, so this is the same object it uses.
+  assert.strictEqual(svc.hashes, require(path.join(OUT, 'helperHashes.js')).HELPER_SHA256);
+  svc.dispose();
 });
 
 test('a restart by hand tries the bundled helper again', () => {

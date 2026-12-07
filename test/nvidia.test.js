@@ -78,6 +78,6 @@ test('reads only plain decimals as numbers', () => {
   const nv = new NvidiaSource(() => { });
   nv.parse(FULL.replace(', 4, 16, ', ', [N/A], 16, '));
   assert.equal(nv.latest(1000)[0].pcie, null);
-  nv.parse(FULL.replace(', 4, 16, ', ', 4, [N/A], '));
-  assert.equal(nv.latest(1000)[0].pcie, 'Gen4 x?');
+  nv.parse(FULL.replace(', 4, 16, ', ', 3, [N/A], '));
+  assert.equal(nv.latest(1000)[0].pcie, 'Gen3 x?');
 });

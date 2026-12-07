@@ -32,6 +32,33 @@ function withEnv(vars, fn) {
   }
 }
 
+/** withEnv for an async fn: the variables stay set until it has finished. */
+async function withEnvAsync(vars, fn) {
+  const old = {};
+  for (const [k, v] of Object.entries(vars)) {
+    old[k] = Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined;
+    if (v === undefined) {
+      delete process.env[k];
+    }
+    else {
+      process.env[k] = v;
+    }
+  }
+  try {
+    return await fn();
+  }
+  finally {
+    for (const [k, v] of Object.entries(old)) {
+      if (v === undefined) {
+        delete process.env[k];
+      }
+      else {
+        process.env[k] = v;
+      }
+    }
+  }
+}
+
 const WINDOWS = { SystemRoot: 'C:\\Windows', windir: undefined, ProgramW6432: 'C:\\Program Files', ProgramFiles: 'C:\\Program Files' };
 
 test('protected names match regardless of case, spaces and .exe', () => {
@@ -104,7 +131,7 @@ test('the End button passes the row path to the check', async () => {
       await sleep(50);
       return r.vscode.messages.map(m => m.text).join('\n');
     };
-    await withEnv(WINDOWS, async () => {
+    await withEnvAsync(WINDOWS, async () => {
       assert.match(await end('C:\\Windows\\System32\\svchost.exe'), /will not end .*part of Windows/);
       assert.match(await end('C:\\Users\\someone\\svchost.exe'), /cannot end .*paused/);
     });
