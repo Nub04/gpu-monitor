@@ -93,10 +93,11 @@ export type Mode = 'normal' | 'slow' | 'paused';
 
 /**
  * How a collector process ended: it could not be started, it exited, or it was ended
- * because it sent no snapshot within its limit (ms).
+ * because it sent no snapshot within its limit (ms), or no second snapshot, the first
+ * with counter data, within its limit for that (stalled).
  */
 interface End {
-  why: 'refused' | 'exited' | 'silent';
+  why: 'refused' | 'exited' | 'silent' | 'stalled';
   code?: number | string | null;
   ms?: number;
 }
@@ -212,6 +213,15 @@ export class GpuService implements vscode.Disposable {
    * nvidia-smi.
    */
   private firstSnapshotMs = { helper: 30000, powershell: 120000 };
+  /**
+   * How much longer than its first-snapshot limit a helper may take to send its second
+   * snapshot, the first with counter data: two sampling intervals, and at least this
+   * long. Both helpers send it about a second after the first. A helper that sends its
+   * first snapshot and then nothing is ended and counted as a failed start, as a silent
+   * one is. The PowerShell collector has no such limit, since its counter query can
+   * take minutes to open.
+   */
+  private counterReadingMs = 30000;
   /** Whether old builds have been removed in this window, which is done once. */
   private tidied = false;
   private polling = false;
@@ -845,11 +855,13 @@ export class GpuService implements vscode.Disposable {
   }
   /**
    * Follow a collector process until it ends. One that sends no snapshot within firstMs
-   * (when given) is ended and counted as a failed start.
+   * (when given) is ended and counted as a failed start. So is a helper that sends no
+   * second snapshot within firstMs plus counterReadingMs or two intervals, if longer.
    */
   private watch(child: cp.ChildProcess, epoch: number, what: string, firstMs?: number): void {
     this.child = child;
     const bundled = this.backend === 'native' && this.helper === 'bundled';
+    const readingMs = firstMs && this.backend === 'native' ? firstMs + Math.max(this.counterReadingMs, 2 * this.intervalMs) : 0;
     const spawnedAt = Date.now();
     let first = false;
     // Set at the second snapshot: the first has no counter data yet (see below).
@@ -932,6 +944,12 @@ export class GpuService implements vscode.Disposable {
         first = true;
         clearTimeout(limit);
         this.log(`first snapshot after ${Date.now() - spawnedAt} ms`);
+        if (readingMs) {
+          limit = setTimeout(() => {
+            onEnd({ why: 'stalled', ms: readingMs });
+            try { child.kill(); } catch { /* gone */ }
+          }, Math.max(0, spawnedAt + readingMs - Date.now()));
+        }
       }
       else if (!working) {
         // Only a second snapshot counts as working. Both collectors send a counter-free
@@ -939,6 +957,7 @@ export class GpuService implements vscode.Disposable {
         // because it cannot (no GPU counters on this machine) would otherwise be
         // restarted for good instead of giving way to the next one.
         working = true;
+        clearTimeout(limit);
         this.failures = 0;
         this.earlyEnds = 0;
         if (bundled && !this.tidied) {
@@ -975,10 +994,12 @@ export class GpuService implements vscode.Disposable {
     };
     const code = end.code ?? '?';
     const ms = end.ms ?? 0;
+    const span = ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`;
     const how = end.why === 'refused' ? `could not be started (${code})`
-      : end.why === 'silent' ? `sent no snapshot within ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`} and was ended`
-        : bundled && !working ? `exited before its first counter reading (code ${code})`
-          : `exited (code ${code})`;
+      : end.why === 'silent' ? `sent no snapshot within ${span} and was ended`
+        : end.why === 'stalled' ? `sent no counter reading within ${span} and was ended`
+          : bundled && !working ? `exited before its first counter reading (code ${code})`
+            : `exited (code ${code})`;
     if (bundled && !working) {
       this.bundledFailed = `it ${how}`;
       this.bundledSkip = this.bundledFailed;

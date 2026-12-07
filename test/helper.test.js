@@ -466,6 +466,77 @@ function fakeChild() {
   return child;
 }
 
+const DXGI = JSON.stringify({ ts: 1, platform: 'windows', adapters: [], processes: [], source: 'dxgi' }) + '\n';
+const PDH = JSON.stringify({ ts: 2, platform: 'windows', adapters: [], processes: [], source: 'pdh' }) + '\n';
+
+/**
+ * A service with short limits: 100 ms for the first snapshot and, for a helper, 100 ms
+ * more for the second, which also stands for two sampling intervals of 50 ms.
+ */
+function limited(helper) {
+  const t = make(RUNS);
+  t.svc.helper = helper;
+  t.svc.conf = { ...t.svc.conf, interval: 50 };
+  t.svc.counterReadingMs = 100;
+  return t;
+}
+
+test('a built helper that sends its first snapshot and then nothing is ended at a second limit, as a failed start', async () => {
+  const t = limited('built');
+  const hung = fakeChild();
+  t.svc.watch(hung, t.svc.epoch, 'helper built on this machine', 100);
+  hung.stdout.write(DXGI);
+  assert.ok(await until(() => t.count(/helper built on this machine sent no counter reading within 200 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+  assert.equal(hung.killed, 1);
+  assert.equal(t.svc.child, undefined);
+  assert.equal(t.svc.failures, 1);
+  assert.equal(t.svc.earlyEnds, 1, 'counts toward the switch to PowerShell');
+  t.svc.dispose();
+});
+
+test('a bundled helper that sends its first snapshot and then nothing is ended at a second limit and not tried again', async () => {
+  const t = limited('bundled');
+  let starts = 0;
+  t.svc.startWindows = async () => { starts++; };
+  const hung = fakeChild();
+  t.svc.watch(hung, t.svc.epoch, 'bundled helper', 100);
+  hung.stdout.write(DXGI);
+  assert.ok(await until(() => t.count(/bundled helper sent no counter reading within 200 ms and was ended; it is not tried again until the collector is restarted/) === 1), t.log().join('\n'));
+  assert.equal(hung.killed, 1);
+  assert.match(t.svc.bundledFailed, /sent no counter reading/);
+  assert.ok(await until(() => starts === 1), 'the next collector starts at once');
+  t.svc.dispose();
+});
+
+test('a helper that sends its second snapshot in time is left running past both limits', async () => {
+  for (const helper of ['bundled', 'built']) {
+    const t = limited(helper);
+    const ok = fakeChild();
+    t.svc.watch(ok, t.svc.epoch, helper === 'built' ? 'helper built on this machine' : 'bundled helper', 100);
+    ok.stdout.write(DXGI);
+    await sleep(50);
+    ok.stdout.write(PDH);
+    await sleep(400);
+    assert.equal(t.count(/sent no/), 0, t.log().join('\n'));
+    assert.equal(ok.killed, 0);
+    assert.strictEqual(t.svc.child, ok);
+    t.svc.dispose();
+  }
+});
+
+test('the PowerShell collector gets no second limit, since its counter query can take minutes to open', async () => {
+  const t = limited(undefined);
+  t.svc.backend = 'legacy';
+  const ps = fakeChild();
+  t.svc.watch(ps, t.svc.epoch, 'PowerShell collector', 100);
+  ps.stdout.write(DXGI);
+  await sleep(400);
+  assert.equal(t.count(/sent no/), 0, t.log().join('\n'));
+  assert.equal(ps.killed, 0);
+  assert.strictEqual(t.svc.child, ps);
+  t.svc.dispose();
+});
+
 test('the limit ends only a collector that has sent no snapshot', async () => {
   const t = make(RUNS);
   t.svc.backend = 'legacy';
