@@ -988,7 +988,15 @@ export class GpuService implements vscode.Disposable {
   private watch(child: cp.ChildProcess, epoch: number, what: string, firstMs?: number): void {
     this.child = child;
     const bundled = this.backend === 'native' && this.helper === 'bundled';
+    // The no-counters state belongs to the helpers. The PowerShell collector never had
+    // its load hidden, so the state carried over to it is dropped without a word.
+    if (this.backend !== 'native') {
+      this.noCounters = false;
+    }
     const extraMs = Math.max(this.counterReadingMs, 2 * this.intervalMs);
+    // The same span from the interval in force now, which can have risen since the start
+    // (the window went to the background): the helper spaces its lines by it.
+    const windowMs = () => Math.max(this.counterReadingMs, 2 * this.intervalMs);
     const readingMs = firstMs && this.backend === 'native' ? firstMs + extraMs : 0;
     const spawnedAt = this.clock();
     let first = false;
@@ -1024,13 +1032,38 @@ export class GpuService implements vscode.Disposable {
           arm(ms, end, kind, true);
           return;
         }
-        // Kept only while it is still sending: one that sent a counter-free line and then
-        // nothing for extraMs has hung, and is ended as before.
-        if (end.why === 'stalled' && counterFreeAt && this.clock() - counterFreeAt <= extraMs) {
+        // A helper that sends counter-free lines is kept while it is still sending: at
+        // once if its last line is recent, otherwise only if a line comes within one more
+        // window, since a sleep or a raised interval can leave a long gap.
+        if (end.why === 'stalled' && counterFreeAt) {
+          if (this.clock() - counterFreeAt <= windowMs()) {
+            keepWithoutCounters();
+          }
+          else {
+            awaitLine(this.clock());
+          }
+          return;
+        }
+        // After a late limit the time really waited is longer than the limit.
+        onEnd(again ? { ...end, ms: Math.round(this.clock() - spawnedAt) } : end);
+        try { child.kill(); } catch { /* gone */ }
+      }, ms);
+    };
+    // One more window for a line; a helper that sends none in it has hung. A window that
+    // ends more than LIMIT_LATE_MS late (the computer slept) starts another.
+    const awaitLine = (since: number) => {
+      const ms = windowMs();
+      const due = this.clock() + ms;
+      limit = setTimeout(() => {
+        if (counterFreeAt > since) {
           keepWithoutCounters();
           return;
         }
-        onEnd(end);
+        if (this.clock() - due > LIMIT_LATE_MS) {
+          awaitLine(this.clock());
+          return;
+        }
+        onEnd({ why: 'stalled', ms: Math.round(this.clock() - spawnedAt) });
         try { child.kill(); } catch { /* gone */ }
       }, ms);
     };

@@ -112,3 +112,31 @@ test('until the limit the dashboard still waits for counter data', () => {
   assert.match(d.view.foot(), /performance counters \(PDH\)/);
   d.panel.dispose();
 });
+
+test('the tooltip changes as soon as the state is published, not up to 5 s later', async () => {
+  // The real extension.js, as activated by VS Code, with the service's start held back.
+  const r = extension();
+  const gs = require(path.join(OUT, 'gpuService.js'));
+  let svc;
+  const orig = gs.GpuService.prototype.start;
+  gs.GpuService.prototype.start = function () { svc = this; };
+  let item;
+  const mk = r.vscode.window.createStatusBarItem;
+  r.vscode.window.createStatusBarItem = (...a) => (item = mk(...a));
+  try {
+    r.ext.activate(r.context);
+    assert.ok(svc, 'service created');
+    const tip = () => String(item.tooltip?.value ?? item.tooltip ?? '');
+    svc.publish(snap({}));
+    assert.doesNotMatch(tip(), /not available/);
+    // Within 5 s of the last rebuild, with the same status bar text.
+    svc.publish(snap({ noCounters: true }));
+    assert.match(tip(), /Load: not available/);
+    svc.publish(snap({}));
+    assert.doesNotMatch(tip(), /not available/);
+  }
+  finally {
+    gs.GpuService.prototype.start = orig;
+    r.ext.deactivate();
+  }
+});

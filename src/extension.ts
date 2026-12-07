@@ -511,7 +511,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if (statusItem && conf.statusBar) {
       // The status bar is only touched when what it shows has changed.
       const text = statusText(snap);
-      const key = alerting ? text + '!' : text;
+      // The no-counters state changes the tooltip but not the text, and counts as a change.
+      const key = (alerting ? text + '!' : text) + (snap.noCounters ? '\u0000' : '');
       const changed = key !== lastText;
       if (changed) {
         lastText = key;

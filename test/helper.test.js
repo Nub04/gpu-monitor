@@ -634,7 +634,7 @@ test('after a sleep, a helper that still sends nothing is ended when the second 
   const silent = fakeChild();
   t.svc.watch(silent, t.svc.epoch, 'helper built on this machine', 100);
   sleep10(10000);
-  assert.ok(await until(() => t.count(/helper built on this machine sent no snapshot within 100 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+  assert.ok(await until(() => t.count(/helper built on this machine sent no snapshot within 10 s and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
   assert.equal(t.count(LATE), 1);
   assert.equal(silent.killed, 1);
   assert.equal(t.svc.child, undefined);
@@ -666,7 +666,7 @@ test('after a sleep, a counter-reading limit waits once more: in time is kept, s
     h.stdout.write(DXGI);
     await sleep(30);
     sleep10(10000);
-    assert.ok(await until(() => t.count(/sent no counter reading within 200 ms and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
+    assert.ok(await until(() => t.count(/sent no counter reading within 10 s and was ended; restarting in 3 s/) === 1), t.log().join('\n'));
     assert.equal(t.count(LATE), 1);
     assert.equal(h.killed, 1);
     t.svc.dispose();
@@ -1399,16 +1399,21 @@ for (const how of ['stop', 'dispose']) {
   });
 }
 
-test('no counters: a helper that sent one more counter-free line and then nothing is ended at the limit, as before', async () => {
+test('no counters: a helper that sent one more counter-free line and then nothing is ended one window after the limit', async () => {
   const t = noCountersSetup();
   const hung = fakeChild();
-  // The second limit is 600 ms from the start; the last line is about 600 ms old by then,
-  // twice the 300 ms a running helper may be quiet.
+  // The second limit is 600 ms from the start. The last line is then about 600 ms old,
+  // more than the 300 ms window, so the helper gets one more window and is ended at
+  // about 900 ms.
   t.svc.watch(hung, t.svc.epoch, 'bundled helper', 300);
   hung.stdout.write(GPU_DXGI);
   hung.stdout.write(GPU_DXGI);
   try {
-    assert.ok(await until(() => t.count(/bundled helper sent no counter reading within 600 ms and was ended/) === 1, 3000), t.log().join('\n'));
+    await sleep(750);
+    assert.equal(hung.killed, 0, 'not ended at the limit itself');
+    assert.ok(await until(() => t.count(/bundled helper sent no counter reading within \d+ ms and was ended/) === 1, 3000), t.log().join('\n'));
+    const ms = +/within (\d+) ms and was ended/.exec(t.log().find(l => /and was ended/.test(l)))[1];
+    assert.ok(ms >= 880 && ms < 2000, `${ms} ms`);
     assert.equal(hung.killed, 1);
     assert.equal(t.count(NO_COUNTERS_SAID), 0);
     assert.ok(t.snaps.slice(0, 2).every(s => !s.noCounters));
@@ -1418,7 +1423,6 @@ test('no counters: a helper that sent one more counter-free line and then nothin
     t.svc.dispose();
   }
 });
-
 test('no counters: nvidia-smi left running from before is stopped when the state begins', async () => {
   const t = noCountersSetup();
   let running = true;
@@ -1459,4 +1463,140 @@ test('no counters: the log gives the time since the helper started, also after a
     t.undo();
     t.svc.dispose();
   }
+});
+
+test('no counters: a helper whose interval was raised after it started is kept, at its new spacing', async () => {
+  // As when the window goes to the background in the first minute: lines every 20 ms,
+  // then from 100 ms every 700 ms with the interval raised to 700 ms. At the limit (600 ms)
+  // the last line is about 500 ms old: more than the 300 ms of the start, within the
+  // 1400 ms of two intervals now.
+  const t = noCountersSetup();
+  const undo = t.undo;
+  const helpers = [];
+  const restore = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => {
+    const c = fakeChild();
+    helpers.push(c);
+    setImmediate(() => c.stdout.write(GPU_DXGI));
+    let timer = setInterval(() => c.stdout.write(GPU_DXGI), 20);
+    setTimeout(() => {
+      clearInterval(timer);
+      t.svc.conf = { ...t.svc.conf, interval: 700 };
+      c.stdout.write(GPU_DXGI);
+      timer = setInterval(() => c.stdout.write(GPU_DXGI), 700);
+    }, 100);
+    const kill = c.kill;
+    c.kill = () => { clearInterval(timer); kill(); };
+    return c;
+  });
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1, 5000), t.log().join('\n'));
+    await sleep(1500);
+    assert.equal(helpers[0].killed, 0, t.log().join('\n'));
+    assert.equal(t.count(/was ended/), 0, t.log().join('\n'));
+    assert.strictEqual(t.svc.child, helpers[0]);
+  }
+  finally {
+    for (const c of helpers) c.kill();
+    restore();
+    undo();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: a sleep that ends just before the limit does not end a helper that is still sending', async () => {
+  // Lines stop at 300 ms (asleep), the clock jumps 1 s just before the limit at 600 ms,
+  // which is under the 5 s that counts as late, and lines resume at 700 ms, within the
+  // one more window of 300 ms the helper gets.
+  const { performance } = require('perf_hooks');
+  const t = refusedSetup();
+  t.svc.conf = { ...t.svc.conf, interval: 50 };
+  t.svc.counterReadingMs = 300;
+  t.svc.firstSnapshotMs = { helper: 300, powershell: 60000 };
+  let slept = 0;
+  t.svc.clock = () => performance.now() + slept;
+  const helpers = [];
+  const restore = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'runs' }, () => {
+    const c = fakeChild();
+    helpers.push(c);
+    setImmediate(() => c.stdout.write(GPU_DXGI));
+    let timer = setInterval(() => c.stdout.write(GPU_DXGI), 20);
+    setTimeout(() => clearInterval(timer), 300);
+    setTimeout(() => { slept = 1000; }, 560);
+    setTimeout(() => { timer = setInterval(() => c.stdout.write(GPU_DXGI), 20); }, 700);
+    const kill = c.kill;
+    c.kill = () => { clearInterval(timer); kill(); };
+    return c;
+  });
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(NO_COUNTERS_SAID) === 1 || t.count(/was ended/) > 0, 5000), t.log().join('\n'));
+    await sleep(500);
+    assert.equal(t.count(/was ended/), 0, t.log().join('\n'));
+    assert.equal(t.count(NO_COUNTERS_SAID), 1, t.log().join('\n'));
+    assert.equal(helpers[0].killed, 0);
+  }
+  finally {
+    for (const c of helpers) c.kill();
+    restore();
+    t.svc.dispose();
+  }
+});
+
+test('no counters: the state carried over is cleared, without a log line, when the PowerShell collector takes over', async () => {
+  const t = refusedSetup();
+  t.svc.conf = { ...t.svc.conf, interval: 50 };
+  t.svc.counterReadingMs = 300;
+  t.svc.firstSnapshotMs = { helper: 300, powershell: 60000 };
+  const helpers = [];
+  const restore = spawnAs({ [t.p.exe]: 'custom', [PS_EXE]: 'custom' }, () => {
+    const c = fakeChild();
+    const n = helpers.push(c) - 1;
+    if (n === 2) {
+      // PowerShell: lines with load, every 30 ms.
+      const ps = JSON.stringify({ ts: 1, platform: 'windows', processes: [],
+        adapters: [{ id: 0, name: 'Example GPU', vendor: 'intel', integrated: true, util: 5, engines: {} }] }) + '\n';
+      setImmediate(() => c.stdout.write(ps));
+      c.timer = setInterval(() => c.stdout.write(ps), 30);
+    }
+    else {
+      setImmediate(() => c.stdout.write(GPU_DXGI));
+      c.timer = setInterval(() => c.stdout.write(GPU_DXGI), 20);
+      // The first helper exits after the state; the next one before its limit.
+      setTimeout(() => { clearInterval(c.timer); c.emit('exit', n === 0 ? 0 : 1); }, n === 0 ? 800 : 150);
+    }
+    return c;
+  });
+  try {
+    await t.svc.startWindows(t.svc.epoch);
+    assert.ok(await until(() => t.count(/PowerShell collector started/) === 1, 8000), t.log().join('\n'));
+    const at = t.snaps.length;
+    assert.ok(await until(() => t.snaps.length >= at + 3), t.log().join('\n'));
+    await sleep(200);
+    assert.equal(t.count(/readings arrived/), 0, t.log().join('\n'));
+    assert.ok(t.snaps.slice(at).every(s => !s.noCounters));
+    assert.strictEqual(t.svc.noCounters, false);
+  }
+  finally {
+    for (const c of helpers) clearInterval(c.timer);
+    restore();
+    t.svc.dispose();
+  }
+});
+
+test('a helper ended after a late limit reports the time it really waited', async () => {
+  const { performance } = require('perf_hooks');
+  const t = limited('bundled');
+  let slept = 0;
+  t.svc.clock = () => performance.now() + slept;
+  const hung = fakeChild();
+  t.svc.watch(hung, t.svc.epoch, 'bundled helper', 100);
+  hung.stdout.write(DXGI);
+  await sleep(50);
+  // A 10 s sleep before the second limit (200 ms): it fires late and waits once more.
+  slept = 10000;
+  assert.ok(await until(() => t.count(/sent no counter reading within/) === 1, 3000), t.log().join('\n'));
+  assert.equal(t.count(/counter-reading limit fired 10 s late/), 1, t.log().join('\n'));
+  assert.match(t.log().find(l => /sent no counter reading within/.test(l)), /within 10 s and was ended/);
+  t.svc.dispose();
 });
