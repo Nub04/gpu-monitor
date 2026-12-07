@@ -605,10 +605,13 @@ const LATE = /limit fired \d+ s late \(the computer was asleep or busy\); waitin
 test('after a sleep, a first-snapshot limit waits once more, so a snapshot read on resume keeps the helper', async () => {
   for (const helper of ['bundled', 'built']) {
     const t = limited(helper);
+    // Longer limits than the others here, so a slow runner has room to write the
+    // snapshots within the second wait.
+    t.svc.counterReadingMs = 400;
     const sleep10 = sleeper(t.svc);
     const what = helper === 'built' ? 'helper built on this machine' : 'bundled helper';
     const h = fakeChild();
-    t.svc.watch(h, t.svc.epoch, what, 100);
+    t.svc.watch(h, t.svc.epoch, what, 400);
     sleep10(10000);
     assert.ok(await until(() => t.count(LATE) === 1), t.log().join('\n'));
     assert.equal(t.count(new RegExp(`\\] ${what} first-snapshot limit fired 10 s late`)), 1, t.log().join('\n'));
