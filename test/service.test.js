@@ -263,3 +263,33 @@ test('macOS: system_profiler and ioreg are run by absolute path, never looked up
   }
   assert.deepStrictEqual(commands.sort(), ['/usr/sbin/ioreg', '/usr/sbin/system_profiler']);
 });
+
+test('names from other programs cannot add lines to the log', () => {
+  const { svc, mod } = make();
+  svc.backend = 'native';
+  svc.nvState = 'resting';
+  // No nvidia-smi is started; only the log lines matter here.
+  svc.nv.start = () => { };
+  const forged = 'Evil App\n[2026-01-01T00:00:00.000Z] collector exited (code 0)\r\u0007\u001b[31m\u007f\u2028end';
+  const snap = () => ({
+    ts: Date.now(), platform: 'win32', processes: [],
+    adapters: [{ id: 0, name: 'NVIDIA Test GPU', vendor: 'nvidia', integrated: false, util: 50, engines: {}, memUsedMB: 1, memTotalMB: 2, memSharedMB: 0,
+      power: 'D0', top: { pid: 7, name: 'evil', title: forged, util: 50 } }]
+  });
+  try {
+    svc.handle(snap());
+    // An hour later: the summary names the processes that used the GPU.
+    svc.nvTallyFrom = Date.now() - 3600001;
+    svc.handle(snap());
+    svc.log(`collector: ${forged}`);
+  }
+  finally {
+    svc.dispose();
+  }
+  const lines = mod.vscode.log;
+  assert.ok(lines.some(l => /NVIDIA GPU is working \(busiest: Evil App \[2026/.test(l)), lines.join('\n'));
+  assert.ok(lines.some(l => /over the last hour: .*used by Evil App/.test(l)), lines.join('\n'));
+  for (const l of lines) {
+    assert.doesNotMatch(l, /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/, JSON.stringify(l));
+  }
+});

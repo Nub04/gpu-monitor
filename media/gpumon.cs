@@ -1140,9 +1140,24 @@ namespace GpuMon
             return d;
         }
 
+        // Text from another program's version resource. Control characters (\x00-\x1f,
+        // \x7f-\x9f) and Unicode line breaks become one space, so a description cannot
+        // start a new line in the extension's log or anywhere else it is shown.
         private static string Clean(string s)
         {
             if (s == null) return null;
+            StringBuilder b = null;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsControl(c) || c == '\u2028' || c == '\u2029')
+                {
+                    if (b == null) b = new StringBuilder(s, 0, i, s.Length);
+                    if (b.Length > 0 && b[b.Length - 1] != ' ') b.Append(' ');
+                }
+                else if (b != null) b.Append(c);
+            }
+            if (b != null) s = b.ToString();
             s = s.Trim();
             if (s.Length == 0) return null;
             return s.Length > 80 ? s.Substring(0, 80) : s;

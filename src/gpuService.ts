@@ -95,6 +95,15 @@ export type Mode = 'normal' | 'slow' | 'paused';
  * through by their prefix. OS (Windows_NT) is MSBuild's $(OS) on Windows: without it
  * the Native AOT targets stop with "Cross-OS native compilation is not supported".
  */
+/**
+ * Text from other programs (process descriptions, GPU names, error output) on one line:
+ * control characters and Unicode line breaks become a space, so the text cannot start
+ * what looks like a new log line.
+ */
+export function oneLine(s: unknown): string {
+  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
+}
+
 const BUILD_ENV = new Set(['SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PATH',
   'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS']);
 
@@ -225,7 +234,7 @@ export class GpuService implements vscode.Disposable {
   }
   private log(message: string): void {
     this.channel ??= vscode.window.createOutputChannel('GPU Monitor');
-    this.channel.appendLine(`[${new Date().toISOString()}] ${message}`);
+    this.channel.appendLine(`[${new Date().toISOString()}] ${oneLine(message)}`);
   }
   showLog(): void {
     this.log(`backend ${this.backend}, mode ${this._mode}, interval ${this.intervalMs} ms, process detail ${this.wantProcesses}`);
@@ -877,7 +886,7 @@ export class GpuService implements vscode.Disposable {
       this.nvTallyFrom = now;
     }
     const top: TopProcess | undefined = nvidia.map((a): any => a.top).filter((t: any) => t && typeof t.util === 'number').sort((a: any, b: any) => b.util - a.util)[0];
-    const who = top ? `${String(top.title || top.name).slice(0, 60)}` : undefined;
+    const who = top ? oneLine(top.title || top.name).trim().slice(0, 60) : undefined;
     if (busy && who && this.nvWakers.size < 64) {
       this.nvWakers.set(who, (this.nvWakers.get(who) ?? 0) + 1);
     }
