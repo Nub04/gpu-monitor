@@ -137,3 +137,15 @@ test('--require must name known rids', () => {
   assert.equal(bare.status, 2);
   assert.equal(bare.text, null);
 });
+
+test('--require given twice is refused, so one cannot replace the other', () => {
+  // With only the x64 helper present, a second --require would otherwise drop win-arm64
+  // from the list and let the release through.
+  for (const args of [['--require', 'win-arm64', '--require', 'win-x64', 'DIR', 'OUT'], ['--require=win-arm64', 'DIR', 'OUT', '--require=win-x64'],
+    ['--require', 'win-x64', '--require', 'win-x64', 'DIR', 'OUT']]) {
+    const r = run(tree({ 'bin/win-x64/gpumon.exe': 'x64 helper' }), args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stdout}`);
+    assert.equal(r.text, null, 'nothing is written');
+    assert.match(r.stderr, /^usage:/);
+  }
+});

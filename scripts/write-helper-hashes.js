@@ -66,13 +66,15 @@ const USAGE = 'usage: node scripts/write-helper-hashes.js [--require <rid>[,<rid
 /** The folder, output file and required rids from the command line, or null if it is wrong. */
 function parse(argv) {
   const rest = [];
-  let require = [];
+  let require;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--require' || a.startsWith('--require=')) {
       const value = a === '--require' ? argv[++i] : a.slice('--require='.length);
       const rids = (value ?? '').split(',');
-      if (!value || rids.some(r => !RIDS.includes(r))) {
+      // Given twice, the second would replace the first and could drop a helper the
+      // release needs, so that is refused.
+      if (require || !value || rids.some(r => !RIDS.includes(r))) {
         return null;
       }
       require = rids;
@@ -85,7 +87,7 @@ function parse(argv) {
     }
   }
   const [dir, out = path.join(__dirname, '..', 'src', 'helperHashes.ts')] = rest;
-  return dir && rest.length <= 2 ? { dir, out, require } : null;
+  return dir && rest.length <= 2 ? { dir, out, require: require ?? [] } : null;
 }
 
 function main(argv) {
