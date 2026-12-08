@@ -1623,8 +1623,11 @@ namespace GpuMon
                     bool num = p.Length > 1 && int.TryParse(p[1], out n);
                     switch (p[0])
                     {
-                        // A new interval takes effect from the next sample; it does not
-                        // trigger one, because a sample over a very short window is noisy.
+                        // A new interval wakes the loop, which works out its wait again
+                        // from it: a shorter interval whose gap since the last sample has
+                        // already passed gives a sample at the next loop turn. It does not
+                        // force one as `sample` does, because a sample over a very short
+                        // window is noisy.
                         case "interval": if (num) intervalMs = Clamp(n); break;
                         case "rows": if (num) maxRows = Math.Max(1, Math.Min(200, n)); break;
                         case "processes": if (num) { wantProcs = n != 0; Interlocked.Exchange(ref force, 1); } break;

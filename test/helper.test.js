@@ -1607,9 +1607,11 @@ test('a helper ended after a late limit reports the time it really waited', asyn
 });
 
 /**
- * A stand-in that samples as gpumon.cs's loop does in the respect that matters here: a
- * new `interval` does not cut a pending wait short, while `sample` (when answered) gives
- * a line at once. From hangAt ms it sends nothing, as a hung helper.
+ * A stand-in for gpumon.exe's sampling loop with one difference that matters here: a new
+ * `interval` does not cut a pending wait short, so a test can keep a helper in a long wait.
+ * (gpumon.exe works out its wait again from each new interval.) `sample` (when answered)
+ * gives a line at once. From silentFrom ms until silentUntil ms the loop sends nothing, but
+ * `sample` is still answered unless answersSample is false.
  */
 function helperLike(c, startMs, { answersSample = true, silentFrom = Infinity, silentUntil = Infinity } = {}) {
   const { PassThrough } = require('stream');
