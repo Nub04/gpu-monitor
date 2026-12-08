@@ -108,7 +108,7 @@
 				"gpuMonitor.nvidia.allowSleep": {
 					"type": "boolean",
 					"default": true,
-					"description": "Windows: do not start reading NVIDIA sensors (temperature, power, clocks) while the discrete GPU is asleep, and pause them after it has been idle for 30 s, so that monitoring does not wake it or keep it awake. Load and memory are still shown. If the GPU stays awake for 5 minutes anyway, the sensors return. Turn this off to read the sensors all the time.",
+					"description": "Windows: do not start reading NVIDIA sensors (temperature, power, clocks) while the discrete GPU is asleep, and pause them after it has been idle for 30 s, so that monitoring does not wake it or keep it awake. Load and memory are still shown. If the GPU stays awake for 5 minutes anyway, the sensors return. Turn this off to read the sensors all the time. This has no effect with the PowerShell collector, which reads nvidia-smi on every sample.",
 					"scope": "application"
 				},
 				"gpuMonitor.wsl.processLookup": {
