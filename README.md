@@ -122,7 +122,7 @@ Heap held by the extension (heap used after garbage collection, minus the heap b
 
 From activation to after closing, heap held rises by 374 KB, of which 266 KB is compiled code and bytecode (211 KB, then 477 KB).
 
-What the script cannot see: it runs the Windows path through stand-ins, so the memory of `gpumon.exe`, PowerShell and nvidia-smi is not measured. Neither are the dashboard's webview or VS Code's own processes, and the extension host in VS Code may behave differently from plain Node. The collectors were measured once on Windows: in Windows Sandbox with real VS Code 1.149 and the win32-x64 package, on 2026-12-07, one run, at the 2-second interval:
+What the script cannot see: it runs the Windows path through stand-ins, so the memory of `gpumon.exe`, PowerShell and nvidia-smi is not measured. Neither are the dashboard's webview or VS Code's own processes, and the extension host in VS Code may behave differently from plain Node. The collectors were first measured on Windows: in Windows Sandbox with real VS Code 1.149 and the win32-x64 package, on 2026-12-07, one run, at the 2-second interval:
 
 | Collector | Working set | Private memory | Peak working set | Peak private memory | First reading |
 |---|---|---|---|---|---|
@@ -130,6 +130,16 @@ What the script cannot see: it runs the Windows path through stand-ins, so the m
 | PowerShell collector | about 98 MB | about 70 MB | 143 MB | 116 MB | 3.1 s |
 
 VS Code's own processes and the dashboard's webview are not in these figures.
+
+A simulated working day was then run in VS Code 1.149.0 in Windows Sandbox (4096 MB of memory, no GPU passed through) on 2026-12-07 and 2026-12-08. Each pass is about 15 minutes of rounds that open the dashboard, use it, move the focus away and back and close it, followed by an idle stretch. The heap is the extension host's heap after a forced garbage collection, minus the same rounds with no extension installed; two identical passes differed by up to 0.02 MB. The collector figures are for its process alone. These figures vary by machine.
+
+| | Extension host heap, median | Collector working set | Collector private memory | Collector CPU | Collector starts |
+|---|---|---|---|---|---|
+| 0.4.0, bundled helper | +0.88 MB | 1.3 MB median, 13.7 MB maximum | about 6 MB | 0.64 s in about 15 minutes | 1 |
+| 0.3.8, PowerShell collector | +0.86 MB | about 102 MB | about 75 MB | 412.5 s in 15.6 minutes | 81 in 15.6 minutes |
+| 0.4.0, helper refused, partial pass (18 of 24 rounds) | +1.10 MB | 134.5 MB | 106.8 MB | not captured | 77 in about 13 minutes |
+
+With the helper, the collector used about 101 MB less working set and 69 MB less private memory than 0.3.8's PowerShell collector, and 0.64 s of CPU against 412.5 s. The extension host's heap was about the same as with 0.3.8 and did not grow from round to round. When Windows refuses the unsigned helper, as Smart App Control does when it is enforcing, the extension falls back to the PowerShell collector (see How it works) and costs about what 0.3.8 cost: in that state it restarts PowerShell on every focus or dashboard change, as 0.3.8 did. The last row is from one partial pass with Smart App Control enforcing; the helper row is from passes with it in evaluation mode, in which Windows let the helper run.
 
 ## Known limits
 
