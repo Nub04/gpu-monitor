@@ -1651,8 +1651,10 @@ function likeSetup(opts) {
 
 test('no counters: a helper whose interval went up and came back down before the limit is kept', async () => {
   // Focused at 50 ms, in the background from 100 ms (3 s interval), focused again at 450 ms.
-  // The helper's wait for the 3 s interval is still pending at the limit (600 ms), and the
-  // window there is 300 ms again: it is asked for a sample and answers.
+  // The stand-in (helperLike) keeps its pending wait for the 3 s interval when the interval
+  // comes back down, so at the limit (600 ms) it is still waiting, and the window there is
+  // 300 ms again: it is asked for a sample and answers. (gpumon.exe works out its wait again
+  // from each new interval.)
   const t = likeSetup();
   t.svc.conf = { ...t.svc.conf, slowInterval: 3000 };
   try {
