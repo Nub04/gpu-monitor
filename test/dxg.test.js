@@ -843,6 +843,12 @@ test('names, details and paths carry no controls, separators or direction marks,
   assert.equal(detail('bash', 'myscript'), null);
   assert.equal(detail('node', 'server'), null);
   assert.equal(detail('python3', '-W', 'ignore'), null);
+  // Only the interpreters whose -E or -r takes code or a library pass its argument over.
+  assert.equal(detail('java', '-jar', 'app.jar'), 'app.jar');
+  assert.equal(detail('python3', '-E', 'app.py'), 'app.py');
+  assert.equal(detail('ruby', '-r', 'json', 'app.rb'), 'app.rb');
+  assert.equal(detail('php', '-r', 'x.php'), null);
+  assert.equal(detail('node', '-r', 'x.js', 'app.js'), 'app.js');
   // Other programs keep their leading sub-command.
   assert.equal(procLabel('ollama', 'ollama\0serve').detail, 'serve');
   // A detail is a file or module name, or nothing.

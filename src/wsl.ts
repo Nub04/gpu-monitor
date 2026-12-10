@@ -127,10 +127,18 @@ export function procLabel(comm: string, cmdline: string): { name: string; detail
  */
 const INLINE_CODE = /^(--eval|--print)(=|$)|^-[A-Za-z]*[cep][A-Za-z]*$/;
 /**
- * Options whose next argument is code or a library rather than the script: -E (perl,
- * julia) and -r (php's code, node's and ruby's library), alone or ending a cluster.
+ * Per interpreter, the options whose next argument is code or a library rather than the
+ * script, alone or ending a cluster: perl's and julia's -E (code), php's -r (code), and
+ * node's and ruby's -r (a library). Other interpreters' -E or -r take no argument
+ * (python -E) or are not these options, and java -jar names the program itself.
  */
-const CODE_ARG = /^-[A-Za-z]*[Er]$/;
+const CODE_ARG: Record<string, RegExp> = {
+  perl: /^-[A-Za-z]*E$/,
+  julia: /^-[A-Za-z]*E$/,
+  php: /^-[A-Za-z]*r$/,
+  node: /^-[A-Za-z]*r$/,
+  ruby: /^-[A-Za-z]*r$/
+};
 /**
  * A detail shown for an interpreter: a script file name with an extension (train.py,
  * app.js, run.pl), without spaces, quotes, = or the like. It is cut at 60.
@@ -148,6 +156,7 @@ function label(comm: string, cmd: string): { name: string; detail: string | null
     // Only a script file name with an extension, or a module after -m. Code given on the
     // command line can hold anything, keys included, and an option's argument is not the
     // program, so neither is shown; without a script name there is no detail.
+    const codeArg = CODE_ARG[key] ?? CODE_ARG[exe];
     for (let i = 1; i < argv.length; i++) {
       if (INLINE_CODE.test(argv[i])) {
         return { name: comm || exe, detail: null };
@@ -156,7 +165,7 @@ function label(comm: string, cmd: string): { name: string; detail: string | null
         const mod = argv[i + 1];
         return { name: comm || exe, detail: mod && MODULE_NAME.test(mod) ? `-m ${mod}`.slice(0, 60) : null };
       }
-      if (CODE_ARG.test(argv[i])) {
+      if (codeArg?.test(argv[i])) {
         i++;
         continue;
       }
