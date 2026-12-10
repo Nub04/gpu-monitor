@@ -95,6 +95,12 @@ export interface Snapshot {
    * no load, per-process figures or memory use, only the GPU list and power states.
    */
   noCounters?: boolean;
+  /**
+   * From the PowerShell collector: why DXGI could not be read. Its adapters then come
+   * from Win32_VideoController, and only those tied for certain to the counters' LUIDs
+   * have a load and memory use. The extension logs it once and drops it.
+   */
+  dxgiNote?: string | null;
 }
 
 export type Mode = 'normal' | 'slow' | 'paused';
@@ -283,6 +289,8 @@ export class GpuService implements vscode.Disposable {
   private refusedCode: string | undefined;
   /** Whether that has been said in this session. restart() leaves it set, so it is said once. */
   private refusalExplained = false;
+  /** The DXGI reason last logged (Snapshot.dxgiNote), so each is said once. */
+  private dxgiNoted: string | undefined;
   /**
    * Set when the helper kept sending snapshots without counter data past its second
    * limit: Windows' GPU performance counters could not be read. The helper keeps running
@@ -1288,6 +1296,14 @@ export class GpuService implements vscode.Disposable {
   /** Merge nvidia-smi and WSL detail into a collector snapshot, then publish it. */
   private handle(snap: Snapshot): void {
     snap.collector = this.backend;
+    if (typeof snap.dxgiNote === 'string' && snap.dxgiNote !== this.dxgiNoted) {
+      this.dxgiNoted = snap.dxgiNote;
+      // The collector makes it one line of at most 300 characters, and log() keeps it on
+      // one line whatever it holds.
+      const why = snap.dxgiNote.slice(0, 300);
+      this.log(`PowerShell collector: DXGI could not be read (${why}); a GPU's load and memory are shown only when its tie to the Windows counters is certain, otherwise as not available`);
+    }
+    delete snap.dxgiNote;
     if (this.backend === 'native') {
       // Before the NVIDIA rules, so that a copy of the NVIDIA GPU does not reach them.
       snap.adapters = listLikePowerShell(snap.adapters, this.listedLast);

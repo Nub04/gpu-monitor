@@ -18,7 +18,10 @@ param(
     # loop simply runs flat out.
     [int]$MaxDutyPct = 15,
     # Absolute floor between samples, whatever the arithmetic says.
-    [int]$MinSleepMs = 500
+    [int]$MinSleepMs = 500,
+    # Tests only: do not read DXGI, as when it cannot be loaded, so the fallback below
+    # can be checked on a machine where DXGI works. The extension never passes it.
+    [switch]$NoDxgi
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -147,7 +150,7 @@ $script:DxgiAddTypeErr = $null
 try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
 
 $DxgiAdapters = @()
-try {
+if (-not $NoDxgi) { try {
     foreach ($row in [DxgiEnum]::GetAdapters()) {
         $flags = [uint32]$row[5]
         if ($flags -band 2) { continue } # DXGI_ADAPTER_FLAG_SOFTWARE
@@ -169,7 +172,28 @@ try {
             luidKey  = ('{0:x}_{1:x}' -f $high, $low)
         }
     }
-} catch { $script:DxgiEnumErr = $_.Exception.Message }
+} catch { $script:DxgiEnumErr = $_.Exception.Message } }
+
+# Why DXGI gave no adapters, for the extension's log: one line of at most 300
+# characters, without the user's folder name, which compiler errors quote in their
+# temporary file paths. Sent with every snapshot while it holds; the extension logs it
+# once.
+function Get-DxgiNote {
+    param([bool]$Skipped, [string]$AddTypeErr, [string]$EnumErr)
+    $why = 'it listed no adapters'
+    if ($Skipped) { $why = 'skipped by -NoDxgi' }
+    elseif ($AddTypeErr) { $why = "the DXGI code did not compile: $AddTypeErr" }
+    elseif ($EnumErr) { $why = "enumeration failed: $EnumErr" }
+    $why = $why -replace '[\x00-\x1f\x7f\u0080-\u009f\u2028\u2029]+', ' '
+    $why = $why -replace '(?i)\b[a-z]:\\(users|documents and settings)\\[^\\\s]+', '%USERPROFILE%'
+    $why = ($why -replace '\s+', ' ').Trim()
+    if ($why.Length -gt 300) { $why = $why.Substring(0, 300) }
+    return $why
+}
+$script:DxgiNote = $null
+if ($DxgiAdapters.Count -eq 0) {
+    $script:DxgiNote = Get-DxgiNote -Skipped ([bool]$NoDxgi) -AddTypeErr $script:DxgiAddTypeErr -EnumErr $script:DxgiEnumErr
+}
 
 # Driver versions by adapter name (best effort)
 $DriverByName = @{}
@@ -183,6 +207,87 @@ if ($DxgiAdapters.Count -eq 0) {
     $Controllers = @(Get-CimInstance Win32_VideoController |
         Where-Object { $_.Name -and $_.Name -notmatch 'Microsoft Basic|Remote Display|Virtual Desktop' })
 }
+
+# Without DXGI, the counters name adapters only by LUID, and Win32_VideoController has no
+# LUID. Windows keeps a key per graphics adapter under HKLM\SOFTWARE\Microsoft\DirectX
+# with its AdapterLuid, VendorId, DeviceId and AdapterType, which carries the bits of
+# D3DKMT_ADAPTERTYPE (1: renders, 4: software, 0x800: compute only). The keys are not a
+# documented interface, so they are used only for ties that are certain
+# (Get-FallbackTies). Keys of adapters not seen since an earlier start carry an older
+# LastSeen than the DirectX key itself, and are left out, as are software adapters and
+# those that neither render nor compute (a display-only copy of a GPU). Returns LUIDs
+# as 'high_low' in hex, like Get-CanonLuid, and the PCI vendor and device as 'vvvv:dddd'.
+function Get-RegistryAdapters {
+    param([string]$Root = 'HKLM:\SOFTWARE\Microsoft\DirectX')
+    $seen = $null
+    try { $seen = (Get-ItemProperty -LiteralPath $Root -ErrorAction Stop).LastSeen } catch { return }
+    $keys = @(Get-ChildItem -LiteralPath $Root -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue })
+    return @(Select-RegistryAdapters -LastSeen $seen -Keys $keys)
+}
+
+# The keys' values as Get-ItemProperty gives them, filtered as Get-RegistryAdapters says.
+function Select-RegistryAdapters {
+    param($LastSeen, [object[]]$Keys)
+    $out = @()
+    foreach ($p in @($Keys)) {
+        if (-not $p -or $null -eq $p.AdapterLuid -or $null -eq $p.VendorId -or $null -eq $p.DeviceId) { continue }
+        if ($null -ne $LastSeen -and $p.LastSeen -ne $LastSeen) { continue }
+        if ($null -ne $p.AdapterType) {
+            $t = [int64]$p.AdapterType
+            if (-not ($t -band 0x801) -or ($t -band 4)) { continue }
+        }
+        $l = [int64]$p.AdapterLuid
+        $out += [pscustomobject]@{
+            # 0xFFFFFFFF would be the Int32 -1 in PowerShell, so the mask is written as Int64.
+            luid = ('{0:x}_{1:x}' -f [uint64]($l -shr 32), [uint64]($l -band [int64]4294967295))
+            pair = ('{0:x4}:{1:x4}' -f [int64]$p.VendorId, [int64]$p.DeviceId)
+        }
+    }
+    return $out
+}
+
+# Which counter LUID belongs to which controller, when DXGI could not be read: one LUID
+# or $null per controller, in order. A controller gets a LUID only when the tie is
+# certain:
+#  - its PCI vendor and device pair is unique among the controllers, matches exactly one
+#    registry adapter whose LUID the counters report, and no registry adapter of another
+#    pair has that LUID; or
+#  - it is the only controller, the counters report exactly one LUID, and the registry
+#    does not give that LUID to an adapter of another pair.
+# Every adapter is usually phys_0 in the counter names, so the phys number says nothing
+# about which controller is which. A controller without a certain tie shows its load
+# and memory as not available, never another GPU's.
+function Get-FallbackTies {
+    param([object[]]$Controllers, [object[]]$Registry, [hashtable]$Active)
+    $n = @($Controllers).Count
+    $ties = New-Object object[] $n
+    $pairs = New-Object object[] $n
+    $pairCount = @{}
+    for ($k = 0; $k -lt $n; $k++) {
+        if ([string]$Controllers[$k].PNPDeviceID -match 'VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})') {
+            $pairs[$k] = ('{0}:{1}' -f $Matches[1], $Matches[2]).ToLower()
+            $pairCount[$pairs[$k]] = [int]$pairCount[$pairs[$k]] + 1
+        }
+    }
+    for ($k = 0; $k -lt $n; $k++) {
+        $p = $pairs[$k]
+        if (-not $p -or $pairCount[$p] -ne 1) { continue }
+        $found = @(@($Registry) | Where-Object { $_.pair -eq $p -and $Active.ContainsKey($_.luid) } | ForEach-Object { $_.luid } | Select-Object -Unique)
+        if ($found.Count -ne 1) { continue }
+        $other = @(@($Registry) | Where-Object { $_.luid -eq $found[0] -and $_.pair -ne $p })
+        if ($other.Count -eq 0) { $ties[$k] = $found[0] }
+    }
+    if ($n -eq 1 -and -not $ties[0] -and $Active.Count -eq 1) {
+        $only = @($Active.Keys)[0]
+        $other = @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.pair -ne $pairs[0] })
+        if ($other.Count -eq 0) { $ties[0] = $only }
+    }
+    return ,$ties
+}
+
+$RegAdapters = @()
+if ($DxgiAdapters.Count -eq 0) { $RegAdapters = @(Get-RegistryAdapters) }
 
 # nvidia-smi location. Known absolute paths only: a PATH lookup would let any folder on
 # PATH supply its own nvidia-smi.exe.
@@ -213,6 +318,23 @@ function Get-NvidiaRows {
     return ,$rows
 }
 
+# The nvidia-smi row for an NVIDIA adapter of this name: the first unused row whose name
+# matches, else the first unused row. The row is marked used in $Used by its place, so
+# two GPUs of one model each get their own. @(Get-NvidiaRows) holds the rows as one
+# nested array (it returns ,$rows), so they are flattened here; without that, two GPUs'
+# names would be compared as one array.
+function Find-NvRow {
+    param([string]$Name, [object[]]$Rows, [hashtable]$Used)
+    $Rows = @(@($Rows) | ForEach-Object { $_ } | Where-Object { $_ -and $_.name })
+    for ($k = 0; $k -lt $Rows.Count; $k++) {
+        $n = $Rows[$k]
+        if ($Used.ContainsKey($k)) { continue }
+        if ($n.name -eq $Name -or $Name -match [regex]::Escape($n.name) -or $n.name -match [regex]::Escape($Name)) { $Used[$k] = $true; return $n }
+    }
+    for ($k = 0; $k -lt $Rows.Count; $k++) { if (-not $Used.ContainsKey($k)) { $Used[$k] = $true; return $Rows[$k] } }
+    return $null
+}
+
 # The counter paths this collector samples.
 #
 # '\GPU Process Memory(*)' is read only by the dashboard's process table and
@@ -236,7 +358,7 @@ function Get-CounterPaths {
 function Get-Snapshot {
     param([object[]]$samples = @())
 
-    $engByLuid = @{}; $physByLuid = @{}
+    $engByLuid = @{}
     $procUtil = @{}; $procMem = @{}
     $dedByLuid = @{}; $shrByLuid = @{}
 
@@ -246,7 +368,7 @@ function Get-Snapshot {
         $v = [double]$s.CookedValue
         if ($inst -match 'engtype_') {
             if ($inst -match $EngRe) {
-                $luid = Get-CanonLuid $Matches[1]; $physByLuid[$luid] = [int]$Matches[2]; $et = $Matches[3]
+                $luid = Get-CanonLuid $Matches[1]; $et = $Matches[3]
                 if (-not $engByLuid.ContainsKey($luid)) { $engByLuid[$luid] = @{} }
                 $engByLuid[$luid][$et] = [double]$engByLuid[$luid][$et] + $v
                 if ($inst -match $PidRe) {
@@ -261,7 +383,7 @@ function Get-Snapshot {
             if ($path -notmatch 'shared') { $procMem[$procId] = [double]$procMem[$procId] + $v }
         }
         elseif ($inst -match $LuidRe) {
-            $luid = Get-CanonLuid $Matches[1]; $physByLuid[$luid] = [int]$Matches[2]
+            $luid = Get-CanonLuid $Matches[1]
             if ($path -match 'shared') { $shrByLuid[$luid] = [double]$shrByLuid[$luid] + $v }
             else { $dedByLuid[$luid] = [double]$dedByLuid[$luid] + $v }
         }
@@ -272,6 +394,10 @@ function Get-Snapshot {
 
     $adapters = @()
     $i = 0
+    $activeLuids = @{}
+    foreach ($k in @($engByLuid.Keys)) { $activeLuids[$k] = $true }
+    foreach ($k in @($dedByLuid.Keys)) { $activeLuids[$k] = $true }
+    foreach ($k in @($shrByLuid.Keys)) { $activeLuids[$k] = $true }
 
     if ($DxgiAdapters.Count -gt 0) {
         # Some machines enumerate the same physical adapter twice, the second
@@ -279,10 +405,6 @@ function Get-Snapshot {
         # stale or indirect-display registration). Such a ghost can only ever
         # render as 0% with every field dashed out, so a duplicate-named
         # adapter with no counter presence at all is dropped.
-        $activeLuids = @{}
-        foreach ($k in @($engByLuid.Keys)) { $activeLuids[$k] = $true }
-        foreach ($k in @($dedByLuid.Keys)) { $activeLuids[$k] = $true }
-        foreach ($k in @($shrByLuid.Keys)) { $activeLuids[$k] = $true }
         $nameCount = @{}
         foreach ($dx in $DxgiAdapters) { $nameCount[$dx.name] = [int]$nameCount[$dx.name] + 1 }
         # Pass 1: unique names and counter-backed LUIDs stay. Pass 2: a
@@ -344,16 +466,8 @@ function Get-Snapshot {
             if ($DriverByName.ContainsKey($dx.name)) { $a.driver = $DriverByName[$dx.name] }
 
             if ($dx.vendor -eq 'nvidia') {
-                $match = $null
-                foreach ($n in $nv) {
-                    if ($nvUsed.ContainsKey($n.name)) { continue }
-                    if ($n.name -eq $dx.name -or $dx.name -match [regex]::Escape($n.name) -or $n.name -match [regex]::Escape($dx.name)) {
-                        $match = $n; break
-                    }
-                }
-                if (-not $match) { foreach ($n in $nv) { if (-not $nvUsed.ContainsKey($n.name)) { $match = $n; break } } }
+                $match = Find-NvRow -Name $dx.name -Rows $nv -Used $nvUsed
                 if ($match) {
-                    $nvUsed[$match.name] = $true
                     # counters and nvidia-smi sample different windows; show the busier one
                     if ($null -ne $match.util) { $a.util = [math]::Max([double]$a.util, [double]$match.util) }
                     $a.memUtil = $match.memUtil; $a.tempC = $match.tempC
@@ -370,9 +484,9 @@ function Get-Snapshot {
         }
     }
     else {
+        $ties = Get-FallbackTies -Controllers $Controllers -Registry $RegAdapters -Active $activeLuids
         foreach ($ctrl in $Controllers) {
-            $luid = $null
-            foreach ($l in $physByLuid.Keys) { if ($physByLuid[$l] -eq $i) { $luid = $l; break } }
+            $luid = $ties[$i]
             $engOut = @{}; $engMax = 0.0
             if ($luid -and $engByLuid.ContainsKey($luid)) {
                 foreach ($k in @($engByLuid[$luid].Keys)) {
@@ -385,26 +499,37 @@ function Get-Snapshot {
             if ($ctrl.PNPDeviceID -match 'VEN_10DE' -or $ctrl.Name -match 'NVIDIA') { $vendor = 'nvidia' }
             elseif ($ctrl.PNPDeviceID -match 'VEN_8086' -or $ctrl.Name -match 'Intel') { $vendor = 'intel' }
             elseif ($ctrl.PNPDeviceID -match 'VEN_1002' -or $ctrl.Name -match 'AMD|Radeon') { $vendor = 'amd' }
+            # Without a certain tie the counters say nothing about this controller: its
+            # load is not available rather than 0%.
+            $util = $null
+            if ($luid) { $util = [math]::Round($engMax, 1) }
             $a = [ordered]@{
                 id = $i; name = $ctrl.Name; vendor = $vendor
                 integrated = [bool]($vendor -eq 'intel')
-                util = [math]::Round($engMax, 1); engines = $engOut
+                util = $util; engines = $engOut
                 memUsedMB = $null; memSharedMB = $null; memTotalMB = $null; memUtil = $null
                 tempC = $null; powerW = $null; powerLimitW = $null
                 coreClockMHz = $null; memClockMHz = $null; fanPct = $null
                 driver = [string]$ctrl.DriverVersion; source = 'perf-counters'
             }
-            if ($null -ne $luid -and $dedByLuid.ContainsKey($luid)) { $a.memUsedMB = [math]::Round($dedByLuid[$luid] / 1MB, 0) }
-            if ($null -ne $luid -and $shrByLuid.ContainsKey($luid)) { $a.memSharedMB = [math]::Round($shrByLuid[$luid] / 1MB, 0) }
-            if ($vendor -eq 'nvidia' -and $nv.Count -gt 0) {
-                $n = $nv[0]
-                if ($null -ne $n.util) { $a.util = [math]::Max([double]$a.util, [double]$n.util) }
-                $a.memUtil = $n.memUtil; $a.tempC = $n.tempC
-                $a.powerW = $n.powerW; $a.powerLimitW = $n.powerLimitW
-                $a.coreClockMHz = $n.coreClockMHz; $a.memClockMHz = $n.memClockMHz; $a.fanPct = $n.fanPct
-                if ($null -ne $n.memUsedMB)  { $a.memUsedMB = $n.memUsedMB }
-                if ($null -ne $n.memTotalMB) { $a.memTotalMB = $n.memTotalMB }
-                $a.source = 'nvidia-smi+perf-counters'
+            if ($luid -and $dedByLuid.ContainsKey($luid)) { $a.memUsedMB = [math]::Round($dedByLuid[$luid] / 1MB, 0) }
+            if ($luid -and $shrByLuid.ContainsKey($luid)) { $a.memSharedMB = [math]::Round($shrByLuid[$luid] / 1MB, 0) }
+            if ($vendor -eq 'nvidia') {
+                # nvidia-smi names its GPUs, so its row goes to the controller of that
+                # name, as in the DXGI branch, whatever the counters' tie.
+                $n = Find-NvRow -Name $ctrl.Name -Rows $nv -Used $nvUsed
+                if ($n) {
+                    if ($null -ne $n.util) {
+                        if ($null -eq $a.util) { $a.util = [double]$n.util }
+                        else { $a.util = [math]::Max([double]$a.util, [double]$n.util) }
+                    }
+                    $a.memUtil = $n.memUtil; $a.tempC = $n.tempC
+                    $a.powerW = $n.powerW; $a.powerLimitW = $n.powerLimitW
+                    $a.coreClockMHz = $n.coreClockMHz; $a.memClockMHz = $n.memClockMHz; $a.fanPct = $n.fanPct
+                    if ($null -ne $n.memUsedMB)  { $a.memUsedMB = $n.memUsedMB }
+                    if ($null -ne $n.memTotalMB) { $a.memTotalMB = $n.memTotalMB }
+                    $a.source = 'nvidia-smi+perf-counters'
+                }
             }
             $adapters += $a
             $i++
@@ -449,6 +574,8 @@ function Get-Snapshot {
         # true on battery, false on AC, null if unknown. The extension pauses a
         # background window's collector on battery.
         onBattery = $(try { $ob = [GpuMonPower]::OnBattery(); if ($ob -lt 0) { $null } else { [bool]$ob } } catch { $null })
+        # Why DXGI could not be read, while the adapters come from the fallback.
+        dxgiNote = $script:DxgiNote
     }
 }
 
