@@ -8,7 +8,8 @@
 // and only while the dashboard is open and the VM is using the GPU.
 
 //
-// Inside WSL (a VS Code window connected to WSL runs the extension there), DxgScanner
+// When the extension itself runs inside WSL (installed only there, or moved there with
+// remote.extensionKind; a local install runs on Windows even in a WSL window), DxgScanner
 // finds the same processes directly in /proc, since nvidia-smi does not list compute
 // processes in WSL.
 
@@ -354,8 +355,9 @@ export const FD_LIST_MAX = 4096;
 
 /**
  * The processes holding /dev/dxg open, read from /proc when the extension itself runs
- * inside WSL (a VS Code window connected to WSL). nvidia-smi lists no compute processes
- * there, so without this the process table would stay empty while programs use the GPU.
+ * inside WSL (installed only there, or by remote.extensionKind). nvidia-smi lists no
+ * compute processes there, so without this the process table would stay empty while
+ * programs use the GPU.
  * WSL gives no per-process GPU memory or load, so the rows carry neither.
  *
  * Cost: everything runs in the extension host, with no shell and no child process. The

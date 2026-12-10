@@ -284,8 +284,8 @@ async function endProcess(msg: any): Promise<void> {
     return;
   }
   // The extension host, the editor window behind it, and any other process running the
-  // editor's own executable, such as its GPU process. In a window connected to WSL that
-  // executable is the VS Code server's node, so its server, extension hosts and other
+  // editor's own executable, such as its GPU process. When the extension runs inside WSL
+  // that executable is the VS Code server's node, so its server, extension hosts and other
   // helpers are all refused, and so is every process the extension host descends from.
   if (!distro && (pid === process.pid || pid === process.ppid || sameFile(p.path, process.execPath) || isAncestor(pid))) {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: VS Code itself runs in it.`);
