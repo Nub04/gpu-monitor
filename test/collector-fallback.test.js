@@ -130,6 +130,11 @@ const CASES = [
   { name: 'ti-only-dxgi', controllers: [], registry: [], samples: [], nv: [TI_ROW],
     dxgi: [{ name: 'NVIDIA Test 4060', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.nv }, { name: 'NVIDIA Test 4060 Ti', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.basic }] },
   { name: 'ti-only-fallback', controllers: [C4060, CTI], registry: [], samples: [], nv: [TI_ROW] },
+  // Windows names without the vendor, so no row matches exactly: the Ti's row contains
+  // both names, and it may not go to the plain 4060.
+  { name: 'ti-only-prefix', controllers: [{ ...C4060, Name: 'Test 4060' }, { ...CTI, Name: 'Test 4060 Ti' }], registry: [], samples: [], nv: [TI_ROW] },
+  // One GPU whose name two rows contain: neither row is certainly its own.
+  { name: 'two-rows-fit', controllers: [{ ...C4060, Name: 'Test 4060' }], registry: [], samples: [], nv: [TI_ROW, { ...TI_ROW, name: 'NVIDIA Test 4060 Super', util: 50 }] },
   // Names that match no row: two GPUs and one row, so neither may take it blindly.
   { name: 'no-name-match', controllers: [{ ...NV, Name: 'NVIDIA Test A' }, { ...C4060, Name: 'NVIDIA Test B' }], registry: [], samples: [], nv: [{ ...SMI, name: 'NVIDIA Test C' }] },
   // One GPU and one row: the row is that GPU's, whatever its name.
@@ -288,6 +293,9 @@ test('nvidia-smi rows go to the GPU of that name, never to a GPU whose name is c
   // Only the Ti listed: the 4060 gets nothing (0 from the counter-free DXGI snapshot, null without DXGI).
   assert.deepStrictEqual(three(get('ti-only-dxgi')), [['NVIDIA Test 4060', 0, null], ['NVIDIA Test 4060 Ti', 70, 7000]]);
   assert.deepStrictEqual(three(get('ti-only-fallback')), [['NVIDIA Test 4060', null, null], ['NVIDIA Test 4060 Ti', 70, 7000]]);
+  // A row that contains two GPUs' names goes to neither; a GPU that two rows contain gets neither.
+  assert.deepStrictEqual(three(get('ti-only-prefix')), [['Test 4060', null, null], ['Test 4060 Ti', null, null]]);
+  assert.deepStrictEqual(three(get('two-rows-fit')), [['Test 4060', null, null]]);
 });
 
 test('a GPU whose name matches no nvidia-smi row gets none, unless it is the only one left with the only row left', { skip: SKIP }, () => {
