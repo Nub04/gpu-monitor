@@ -1060,6 +1060,10 @@ test('a command line is split on its NUL separators, so a program given after -E
     assert.equal(detail('python3', f), f);
   }
   assert.equal(detail('java', '-jar', 'app.jar'), 'app.jar');
+  // A versioned interpreter binary is still that interpreter.
+  assert.equal(detail('/usr/bin/node-26', '-r', 'x.js', 'app.js'), 'app.js');
+  assert.equal(detail('python3.12', 'app.py'), 'app.py');
+  assert.equal(detail('perl5.36', '-E', 'x', 'y.pl'), 'y.pl');
   // A process that wrote its command line as one string has no argument list: its words stand in.
   assert.equal(procLabel('nginx', 'nginx: master process /usr/sbin/nginx').detail, 'master');
   // The wsl.exe rows carry the separators as \x1f, and give the same answer.

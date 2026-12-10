@@ -159,7 +159,8 @@ const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,254}$/;
 function label(comm: string, argv: string[]): { name: string; detail: string | null } {
   const base = (s: string) => s.replace(/^.*\//, '');
   const exe = argv.length ? base(argv[0]) : comm;
-  const key = exe.replace(/\d+(\.\d+)*$/, '');
+  // A versioned binary is still that interpreter: python3.12, perl5.36, node-26.
+  const key = exe.replace(/[-_]?\d+(\.\d+)*$/, '');
   if (INTERPRETERS.has(exe) || INTERPRETERS.has(key)) {
     // Only a script file name with an extension, or a module after -m. Code given on the
     // command line can hold anything, keys included, and an option's argument is not the
