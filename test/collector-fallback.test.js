@@ -100,7 +100,12 @@ const FOUR = [
   eng(L.igpu, '3D', 5), mem(L.igpu, 128), mem(L.igpu, 300, true),
   eng(L.nv, '3D', 40), eng(L.nv, 'Compute_0', 12), mem(L.nv, 1024), mem(L.nv, 50, true),
 ];
+const C4060 = { Name: 'NVIDIA Test 4060', PNPDeviceID: 'PCI\\VEN_10DE&DEV_2001&SUBSYS_00000000&REV_A1\\4&0&0&0008', DriverVersion: '1.0' };
+const CTI = { Name: 'NVIDIA Test 4060 Ti', PNPDeviceID: 'PCI\\VEN_10DE&DEV_2002&SUBSYS_00000000&REV_A1\\4&0&0&0010', DriverVersion: '1.0' };
 const SMI = { name: 'NVIDIA Test GPU', util: 33, memUtil: 10, tempC: 51, powerW: 20, powerLimitW: 100, coreClockMHz: 1000, memClockMHz: 2000, fanPct: 30, memUsedMB: 2000, memTotalMB: 8000 };
+
+const TI_ROW = { ...SMI, name: 'NVIDIA Test 4060 Ti', util: 70, memUsedMB: 7000 };
+const ROW_4060 = { ...SMI, name: 'NVIDIA Test 4060', util: 20, memUsedMB: 2000 };
 
 const CASES = [
   { name: 'four', controllers: [NV, IGPU], registry: REG, samples: FOUR },
@@ -113,6 +118,18 @@ const CASES = [
     nv: [SMI, { ...SMI, util: 77, tempC: 60, memUsedMB: 3000 }] },
   { name: 'dxgi-twins', controllers: [], registry: [], samples: FOUR, nv: [SMI, { ...SMI, util: 77, tempC: 60, memUsedMB: 3000 }],
     dxgi: [{ name: 'NVIDIA Test GPU', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.nv }, { name: 'NVIDIA Test GPU', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.basic }] },
+  // Two NVIDIA models whose names contain one another, nvidia-smi listing the longer first.
+  { name: 'ti-dxgi', controllers: [], registry: [], samples: [], nv: [TI_ROW, ROW_4060],
+    dxgi: [{ name: 'NVIDIA Test 4060', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.nv }, { name: 'NVIDIA Test 4060 Ti', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.basic }] },
+  { name: 'ti-fallback', controllers: [C4060, CTI], registry: [], samples: [], nv: [TI_ROW, ROW_4060] },
+  // nvidia-smi lists only the Ti: the plain 4060 must not take its row.
+  { name: 'ti-only-dxgi', controllers: [], registry: [], samples: [], nv: [TI_ROW],
+    dxgi: [{ name: 'NVIDIA Test 4060', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.nv }, { name: 'NVIDIA Test 4060 Ti', vendor: 'nvidia', vramMB: 8192, sharedMB: 0, luidKey: KEY.basic }] },
+  { name: 'ti-only-fallback', controllers: [C4060, CTI], registry: [], samples: [], nv: [TI_ROW] },
+  // Names that match no row: two GPUs and one row, so neither may take it blindly.
+  { name: 'no-name-match', controllers: [{ ...NV, Name: 'NVIDIA Test A' }, { ...C4060, Name: 'NVIDIA Test B' }], registry: [], samples: [], nv: [{ ...SMI, name: 'NVIDIA Test C' }] },
+  // One GPU and one row: the row is that GPU's, whatever its name.
+  { name: 'one-blind', controllers: [{ ...NV, Name: 'NVIDIA Test A' }], registry: [], samples: [], nv: [{ ...SMI, name: 'NVIDIA Test C' }] },
   { name: 'shared-luid', controllers: [NV, IGPU], registry: [...REG, { luid: KEY.nv, pair: '8086:5678' }], samples: FOUR },
   { name: 'one', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), mem(L.igpu, 64)] },
   { name: 'one-of-two', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), eng(L.basic, '3D', 1)] },
@@ -230,6 +247,21 @@ test('registry adapters: current, rendering or computing, not software; LUIDs as
 
 test('with DXGI, two GPUs of one model each get their own nvidia-smi row', { skip: SKIP }, () => {
   assert.deepStrictEqual(view(get('dxgi-twins')), [['NVIDIA Test GPU', 40, 2000, 50], ['NVIDIA Test GPU', 77, 3000, null]]);
+});
+
+test('nvidia-smi rows go to the GPU of that name, never to a GPU whose name is contained in it, in both branches', { skip: SKIP }, () => {
+  const both = [['NVIDIA Test 4060', 20, 2000], ['NVIDIA Test 4060 Ti', 70, 7000]];
+  const three = (r) => view(r).map(a => a.slice(0, 3));
+  assert.deepStrictEqual(three(get('ti-dxgi')), both);
+  assert.deepStrictEqual(three(get('ti-fallback')), both);
+  // Only the Ti listed: the 4060 gets nothing (0 from the counter-free DXGI snapshot, null without DXGI).
+  assert.deepStrictEqual(three(get('ti-only-dxgi')), [['NVIDIA Test 4060', 0, null], ['NVIDIA Test 4060 Ti', 70, 7000]]);
+  assert.deepStrictEqual(three(get('ti-only-fallback')), [['NVIDIA Test 4060', null, null], ['NVIDIA Test 4060 Ti', 70, 7000]]);
+});
+
+test('a GPU whose name matches no nvidia-smi row gets none, unless it is the only one left with the only row left', { skip: SKIP }, () => {
+  assert.deepStrictEqual(view(get('no-name-match')), [['NVIDIA Test A', null, null, null], ['NVIDIA Test B', null, null, null]]);
+  assert.deepStrictEqual(view(get('one-blind')), [['NVIDIA Test A', 33, 2000, null]]);
 });
 
 test('process rows name no adapter', { skip: SKIP }, () => {

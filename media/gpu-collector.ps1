@@ -320,21 +320,57 @@ function Get-NvidiaRows {
     return ,$rows
 }
 
-# The nvidia-smi row for an NVIDIA adapter of this name: the first unused row whose name
-# matches, else the first unused row. The row is marked used in $Used by its place, so
-# two GPUs of one model each get their own. @(Get-NvidiaRows) holds the rows as one
-# nested array (it returns ,$rows), so they are flattened here; without that, two GPUs'
-# names would be compared as one array.
-function Find-NvRow {
-    param([string]$Name, [object[]]$Rows, [hashtable]$Used)
+# Which nvidia-smi row belongs to which NVIDIA adapter, given the adapters' names in
+# order: one row or $null per name. All names are matched together, so the order of the
+# adapters or of the rows does not decide: first exact names (trimmed, case ignored);
+# then, for the names left, a row whose name contains the adapter's or the other way
+# round, but only where that row fits no other name left and the name no other row left
+# (so an "RTX 4060" never takes an "RTX 4060 Ti" row); and last, when exactly one name
+# and one row are left, those two. Otherwise a name gets no row: nvidia-smi's values are
+# then shown for no GPU rather than for the wrong one. @(Get-NvidiaRows) holds the rows
+# as one nested array (it returns ,$rows), so they are flattened here.
+function Get-NvAssignment {
+    param([string[]]$Names, [object[]]$Rows)
     $Rows = @(@($Rows) | ForEach-Object { $_ } | Where-Object { $_ -and $_.name })
-    for ($k = 0; $k -lt $Rows.Count; $k++) {
-        $n = $Rows[$k]
-        if ($Used.ContainsKey($k)) { continue }
-        if ($n.name -eq $Name -or $Name -match [regex]::Escape($n.name) -or $n.name -match [regex]::Escape($Name)) { $Used[$k] = $true; return $n }
+    $Names = @($Names)
+    $out = New-Object object[] $Names.Count
+    $used = @{}
+    $norm = { param($t) ([string]$t).Trim().ToLowerInvariant() }
+    for ($i = 0; $i -lt $Names.Count; $i++) {
+        $want = & $norm $Names[$i]
+        for ($k = 0; $k -lt $Rows.Count; $k++) {
+            if (-not $used.ContainsKey($k) -and (& $norm $Rows[$k].name) -eq $want) { $out[$i] = $Rows[$k]; $used[$k] = $true; break }
+        }
     }
-    for ($k = 0; $k -lt $Rows.Count; $k++) { if (-not $Used.ContainsKey($k)) { $Used[$k] = $true; return $Rows[$k] } }
-    return $null
+    $fits = @{}
+    for ($i = 0; $i -lt $Names.Count; $i++) {
+        if ($out[$i]) { continue }
+        $want = & $norm $Names[$i]
+        $fits[$i] = @(for ($k = 0; $k -lt $Rows.Count; $k++) {
+            if ($used.ContainsKey($k)) { continue }
+            $have = & $norm $Rows[$k].name
+            if ($want -and $have -and ($want.Contains($have) -or $have.Contains($want))) { $k }
+        })
+    }
+    foreach ($i in @($fits.Keys)) {
+        if ($fits[$i].Count -ne 1) { continue }
+        $k = $fits[$i][0]
+        $others = @($fits.Keys | Where-Object { $_ -ne $i -and $fits[$_] -contains $k })
+        if ($others.Count -eq 0) { $out[$i] = $Rows[$k]; $used[$k] = $true }
+    }
+    $leftNames = @(for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $out[$i]) { $i } })
+    $leftRows = @(for ($k = 0; $k -lt $Rows.Count; $k++) { if (-not $used.ContainsKey($k)) { $k } })
+    if ($leftNames.Count -eq 1 -and $leftRows.Count -eq 1) { $out[$leftNames[0]] = $Rows[$leftRows[0]] }
+    return ,$out
+}
+
+# The vendor of a Win32_VideoController entry, from its PCI vendor or its name.
+function Get-CtrlVendor {
+    param($Ctrl)
+    if ($Ctrl.PNPDeviceID -match 'VEN_10DE' -or $Ctrl.Name -match 'NVIDIA') { return 'nvidia' }
+    if ($Ctrl.PNPDeviceID -match 'VEN_8086' -or $Ctrl.Name -match 'Intel') { return 'intel' }
+    if ($Ctrl.PNPDeviceID -match 'VEN_1002' -or $Ctrl.Name -match 'AMD|Radeon') { return 'amd' }
+    return 'other'
 }
 
 # The counter paths this collector samples.
@@ -392,7 +428,6 @@ function Get-Snapshot {
     }
 
     $nv = @(Get-NvidiaRows)
-    $nvUsed = @{}
 
     $adapters = @()
     $i = 0
@@ -429,6 +464,10 @@ function Get-Snapshot {
         $visible = @()
         foreach ($dx in $DxgiAdapters) { if ($keep.ContainsKey($dx.luidKey)) { $visible += $dx } }
 
+        $nvOf = @{}
+        $nvAdapters = @($visible | Where-Object { $_.vendor -eq 'nvidia' })
+        $nvRows = Get-NvAssignment -Names @($nvAdapters | ForEach-Object { $_.name }) -Rows $nv
+        for ($j = 0; $j -lt $nvAdapters.Count; $j++) { $nvOf[$nvAdapters[$j].luidKey] = $nvRows[$j] }
         foreach ($dx in $visible) {
             $luid = $dx.luidKey
             $engOut = @{}; $engMax = 0.0
@@ -468,7 +507,7 @@ function Get-Snapshot {
             if ($DriverByName.ContainsKey($dx.name)) { $a.driver = $DriverByName[$dx.name] }
 
             if ($dx.vendor -eq 'nvidia') {
-                $match = Find-NvRow -Name $dx.name -Rows $nv -Used $nvUsed
+                $match = $nvOf[$dx.luidKey]
                 if ($match) {
                     # counters and nvidia-smi sample different windows; show the busier one
                     if ($null -ne $match.util) { $a.util = [math]::Max([double]$a.util, [double]$match.util) }
@@ -487,6 +526,11 @@ function Get-Snapshot {
     }
     else {
         $ties = Get-FallbackTies -Controllers $Controllers -Registry $RegAdapters -Active $activeLuids
+        $vendors = @($Controllers | ForEach-Object { Get-CtrlVendor $_ })
+        $nvIdx = @(for ($j = 0; $j -lt $vendors.Count; $j++) { if ($vendors[$j] -eq 'nvidia') { $j } })
+        $nvRows = Get-NvAssignment -Names @($nvIdx | ForEach-Object { $Controllers[$_].Name }) -Rows $nv
+        $nvOf = @{}
+        for ($j = 0; $j -lt $nvIdx.Count; $j++) { $nvOf[$nvIdx[$j]] = $nvRows[$j] }
         foreach ($ctrl in $Controllers) {
             $luid = $ties[$i]
             $engOut = @{}; $engMax = 0.0
@@ -497,10 +541,7 @@ function Get-Snapshot {
                     if ($val -gt $engMax) { $engMax = $val }
                 }
             }
-            $vendor = 'other'
-            if ($ctrl.PNPDeviceID -match 'VEN_10DE' -or $ctrl.Name -match 'NVIDIA') { $vendor = 'nvidia' }
-            elseif ($ctrl.PNPDeviceID -match 'VEN_8086' -or $ctrl.Name -match 'Intel') { $vendor = 'intel' }
-            elseif ($ctrl.PNPDeviceID -match 'VEN_1002' -or $ctrl.Name -match 'AMD|Radeon') { $vendor = 'amd' }
+            $vendor = $vendors[$i]
             # Without a certain tie the counters say nothing about this controller: its
             # load is not available rather than 0%.
             $util = $null
@@ -518,8 +559,8 @@ function Get-Snapshot {
             if ($luid -and $shrByLuid.ContainsKey($luid)) { $a.memSharedMB = [math]::Round($shrByLuid[$luid] / 1MB, 0) }
             if ($vendor -eq 'nvidia') {
                 # nvidia-smi names its GPUs, so its row goes to the controller of that
-                # name, as in the DXGI branch, whatever the counters' tie.
-                $n = Find-NvRow -Name $ctrl.Name -Rows $nv -Used $nvUsed
+                # name (Get-NvAssignment), as in the DXGI branch, whatever the counters' tie.
+                $n = $nvOf[$i]
                 if ($n) {
                     if ($null -ne $n.util) {
                         if ($null -eq $a.util) { $a.util = [double]$n.util }
