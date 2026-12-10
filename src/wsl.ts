@@ -34,13 +34,15 @@ interface Distro {
   procs: WslProcess[];
 }
 
-const SCRIPT = [
+export const LOOKUP_SCRIPT = [
   'for p in $(find /proc/[0-9]*/fd -maxdepth 1 -lname /dev/dxg 2>/dev/null | cut -d/ -f3 | sort -un); do',
   '  [ -r /proc/$p/comm ] || continue',
   // Control characters become spaces: a tab or newline in a process name or argument
-  // must not be able to forge another row.
+  // must not be able to forge another row. The NULs between the command line's
+  // arguments are kept, as \037 (which the first tr has already taken out of the
+  // arguments themselves), so that parse() sees the real argument list.
   '  c=$(tr "\\001-\\037" " " < /proc/$p/comm 2>/dev/null)',
-  '  a=$(tr "\\000-\\037" " " < /proc/$p/cmdline 2>/dev/null | cut -c1-240)',
+  '  a=$(tr "\\001-\\037" " " < /proc/$p/cmdline 2>/dev/null | tr "\\000" "\\037" | cut -c1-240)',
   // Field 22, counted after the name, which can hold spaces and parentheses.
   '  t=$(sed "s/.*) //" /proc/$p/stat 2>/dev/null | cut -d" " -f20)',
   '  printf "P\\t%s\\t%s\\t%s\\t%s\\n" "$p" "$t" "$c" "$a"',
@@ -109,15 +111,21 @@ function run(exe: string, args: string[], input: string, timeoutMs: number): Pro
 export const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g;
 
 /**
- * Name and detail for a Linux process from its comm and cmdline, with the rules of SCRIPT:
- * UNSAFE_CHARS become spaces, comm is cut at 64 characters and the command line at 240,
- * and only label()'s short detail is kept of it. null without a name. Used for the rows
- * read by wsl.exe and for the ones read from /proc inside WSL, so both follow the same
- * rules.
+ * Name and detail for a Linux process from its comm and cmdline (arguments separated by
+ * NULs), with the rules of LOOKUP_SCRIPT: comm is cut at 64 characters and the command
+ * line at 240, UNSAFE_CHARS within a name or argument become spaces, and only label()'s
+ * short detail is kept of it. null without a name. Used for the rows read by wsl.exe and
+ * for the ones read from /proc inside WSL, so both follow the same rules.
  */
 export function procLabel(comm: string, cmdline: string): { name: string; detail: string | null } | null {
   const c = comm.replace(UNSAFE_CHARS, ' ').trim().slice(0, 64);
-  return c ? label(c, cmdline.replace(UNSAFE_CHARS, ' ').slice(0, 240)) : null;
+  if (!c) {
+    return null;
+  }
+  const args = cmdline.slice(0, 240).split('\0').map(a => a.replace(UNSAFE_CHARS, ' ').trim()).filter(Boolean);
+  // A process that wrote its command line as one string ("nginx: master process ...")
+  // has no argument list left: its words stand in for one.
+  return label(c, args.length === 1 ? args[0].split(/\s+/) : args);
 }
 
 /**
@@ -140,15 +148,15 @@ const CODE_ARG: Record<string, RegExp> = {
   ruby: /^-[A-Za-z]*r$/
 };
 /**
- * A detail shown for an interpreter: a script file name with an extension (train.py,
- * app.js, run.pl), without spaces, quotes, = or the like. It is cut at 60.
+ * A detail shown for an interpreter: a script file name with a known script extension
+ * (train.py, app.js, run.pl, app.jar), without spaces, quotes, = or the like, so that an
+ * option's value such as a key is not taken for one. It is cut at 60.
  */
-const SCRIPT_NAME = /^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]{0,200}\.[A-Za-z][A-Za-z0-9]{0,9}$/;
+const SCRIPT_NAME = /^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]{0,200}\.(py|pyw|js|mjs|cjs|ts|mts|pl|php|rb|jl|r|R|sh|bash|lua|tcl|ps1|jar|java)$/;
 /** A module run with -m, such as http.server. */
 const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,254}$/;
 
-function label(comm: string, cmd: string): { name: string; detail: string | null } {
-  const argv = cmd.trim().split(/\s+/).filter(Boolean);
+function label(comm: string, argv: string[]): { name: string; detail: string | null } {
   const base = (s: string) => s.replace(/^.*\//, '');
   const exe = argv.length ? base(argv[0]) : comm;
   const key = exe.replace(/\d+(\.\d+)*$/, '');
@@ -242,7 +250,7 @@ export class WslResolver {
       const distros: Distro[] = [];
       const user = this.lookup === 'root' ? ['-u', 'root'] : [];
       for (const name of running.slice(0, 6)) {
-        const r = await run(this.exe!, ['-d', name, ...user, '-e', 'sh', '-s'], SCRIPT, 6000);
+        const r = await run(this.exe!, ['-d', name, ...user, '-e', 'sh', '-s'], LOOKUP_SCRIPT, 6000);
         distros.push({ name, procs: r.code === 0 ? this.parse(decode(r.out)) : [] });
       }
       this.result = { running, distros };
@@ -262,7 +270,7 @@ export class WslResolver {
       const m = ROW.exec(line);
       if (m) {
         const n = parseInt(m[1], 10);
-        const l = procLabel(m[3], m[4]);
+        const l = procLabel(m[3], m[4].replace(/\x1f/g, '\0'));
         if (n > 0 && l) {
           procs.set(n, { pid: n, name: l.name, title: l.name, detail: l.detail, memMB: null, start: m[2] || null });
         }

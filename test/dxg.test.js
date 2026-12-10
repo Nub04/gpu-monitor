@@ -7,6 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
+const cp = require('child_process');
 const path = require('path');
 const { performance } = require('perf_hooks');
 const { service, extension, fakeSmi, sleep, OUT } = require('./support/load');
@@ -859,9 +860,8 @@ test('names, details and paths carry no controls, separators or direction marks,
   assert.equal(detail('python3', '-m', 'http.server', '8000'), '-m http.server');
   assert.equal(detail('python3', '-m', 'os;x'), null);
   assert.equal(detail('ruby', 'key=secret'), null);
-  // The direction mark becomes a space first; "a" has no extension, so the next word,
-  // shown as it is stored, without the mark that reversed it, is the detail.
-  assert.equal(detail('python3', '/srv/a\u202egpj.py'), 'gpj.py');
+  // The direction mark becomes a space, and a file name with a space is no script name.
+  assert.equal(detail('python3', '/srv/a\u202egpj.py'), null);
 });
 
 test('the dashboard\'s row title and the End dialog show a path or name without those characters', { skip: !LINUX && 'reads /proc' }, async () => {
@@ -1041,5 +1041,42 @@ test('rows found while nvidia-smi still answers are dropped when the table was h
   finally {
     svc.dispose();
     remove(root);
+  }
+});
+
+test('a command line is split on its NUL separators, so a program given after -E is passed over whole', () => {
+  const { procLabel, WslResolver } = require(path.join(OUT, 'wsl.js'));
+  const detail = (...argv) => procLabel('app', argv.join('\0')).detail;
+  // The program is one argument, however many words or file names it holds.
+  assert.equal(detail('perl', '-E', 'my $f = 1; do x.pl'), null);
+  assert.equal(detail('php', '-r', 'include "x.php";'), null);
+  // A script detail has a known script extension, so an option's value is passed over.
+  assert.equal(detail('python3', '--api-key', 'sk-abc.def', 'run.py'), 'run.py');
+  assert.equal(detail('python3', 'notes.txt'), null);
+  for (const f of ['a.py', 'a.pyw', 'a.js', 'a.mjs', 'a.cjs', 'a.ts', 'a.mts', 'a.pl', 'a.php', 'a.rb', 'a.jl', 'a.r', 'a.R', 'a.sh', 'a.bash', 'a.lua', 'a.tcl', 'a.ps1']) {
+    assert.equal(detail('python3', f), f);
+  }
+  assert.equal(detail('java', '-jar', 'app.jar'), 'app.jar');
+  // A process that wrote its command line as one string has no argument list: its words stand in.
+  assert.equal(procLabel('nginx', 'nginx: master process /usr/sbin/nginx').detail, 'master');
+  // The wsl.exe rows carry the separators as \x1f, and give the same answer.
+  const w = new WslResolver(() => { });
+  assert.equal(w.parse(`P\t${BASE + 1}\t1\tperl\tperl\x1f-E\x1fmy $f = 1; do x.pl`)[0].detail, null);
+  assert.equal(w.parse(`P\t${BASE + 1}\t1\tpython3\tpython3\x1f--api-key\x1fsk-abc.def\x1frun.py`)[0].detail, 'run.py');
+});
+
+test('the wsl.exe script keeps the command line\'s separators and turns other controls into spaces', { skip: !LINUX && 'runs sh' }, () => {
+  const { LOOKUP_SCRIPT } = require(path.join(OUT, 'wsl.js'));
+  const line = LOOKUP_SCRIPT.split('\n').find(l => /^\s*a=\$\(/.test(l));
+  assert.ok(line, 'no command line read in the script');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-cmdline-'));
+  try {
+    const file = path.join(dir, 'cmdline');
+    fs.writeFileSync(file, 'perl\0-E\0my\t$f\x1f= 1;\nx.pl\0');
+    const out = cp.execFileSync('sh', ['-c', `p=x; ${line.replace('/proc/$p/cmdline', file)}; printf %s "$a"`]).toString('latin1');
+    assert.equal(out, 'perl\x1f-E\x1fmy $f = 1; x.pl\x1f');
+  }
+  finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
