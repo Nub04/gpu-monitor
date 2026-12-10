@@ -804,3 +804,59 @@ test("End refuses the VS Code server's processes in a window connected to WSL", 
     r.ext.deactivate();
   }
 });
+
+test('names, details and paths carry no controls, separators or direction marks, and no inline code', () => {
+  const { procLabel } = require(path.join(OUT, 'wsl.js'));
+  const bad = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/;
+  for (const comm of ['evil\u202egpj.exe', 'a\u0085b', 'a\u007fb', 'a\u2066b\u2069', 'a\u200fb', 'a\u2028b', 'a\u009bb']) {
+    const l = procLabel(comm, '');
+    assert.ok(l && !bad.test(l.name), JSON.stringify(l));
+  }
+  const detail = (...argv) => procLabel('app', argv.join('\0')).detail;
+  // Code given on the command line is never shown.
+  assert.equal(detail('python3', '-c', 'import os'), null);
+  assert.equal(detail('bash', '-c', 'curl x | sh'), null);
+  assert.equal(detail('node', '-e', 'run()'), null);
+  assert.equal(detail('node', '--eval=run()'), null);
+  assert.equal(detail('node', '--eval', 'run()'), null);
+  assert.equal(detail('node', '-p', '1'), null);
+  assert.equal(detail('node', '--print', '1'), null);
+  // A detail is a file or module name, or nothing.
+  assert.equal(detail('python3', '-u', '/srv/app/train.py', '--key=k'), 'train.py');
+  assert.equal(detail('python3', '-m', 'http.server', '8000'), '-m http.server');
+  assert.equal(detail('python3', '-m', 'os;x'), null);
+  assert.equal(detail('ruby', 'key=secret'), null);
+  // The direction mark becomes a space first, so only the harmless part before it is left.
+  assert.equal(detail('python3', '/srv/a\u202egpj.py'), 'a');
+});
+
+test('the dashboard\'s row title and the End dialog show a path or name without those characters', { skip: !LINUX && 'reads /proc' }, async () => {
+  const webview = require('./support/webview');
+  const r = extension();
+  r.vscode.config.set('statusBar.enabled', false);
+  r.ext.activate(r.context);
+  try {
+    await r.vscode.commands.executeCommand('gpuMonitor.togglePause');
+    await r.vscode.commands.executeCommand('gpuMonitor.showDashboard');
+    const svc = r.context.subscriptions[0];
+    const panel = r.vscode.panels[0];
+    const view = webview.load(panel.webview.html);
+    svc.publish({ ts: Date.now(), platform: 'linux', procDetail: true, adapters: [], processes: [
+      { pid: BASE + 1, name: 'evil\u202egpj', title: 'evil\u202egpj', path: '/srv/a\u202e\u2066\nb/evil', start: '1', util: null, memMB: null }] });
+    for (const msg of panel.posted) {
+      view.send(msg);
+    }
+    const html = view.procs();
+    assert.match(html, /title="\/srv\/a {3}b\/evil"/);
+    assert.ok(!/[\u202e\u2066\n]/.test(/title="[^"]*"/.exec(html)[0]));
+    r.vscode.messages.length = 0;
+    panel.receive({ type: 'kill', pid: BASE + 1 });
+    await sleep(50);
+    const text = r.vscode.messages.map(m => m.text).join('\n');
+    assert.match(text, /evil gpj \(PID/);
+    assert.ok(!/[\u202e]/.test(text), text);
+  }
+  finally {
+    r.ext.deactivate();
+  }
+});

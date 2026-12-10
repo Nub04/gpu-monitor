@@ -101,16 +101,31 @@ function run(exe: string, args: string[], input: string, timeoutMs: number): Pro
 }
 
 /**
+ * Characters a process name or path must not carry into the table, a dialog or the log:
+ * C0 and C1 controls and DEL (a tab or newline must not be able to forge another row or
+ * log line), the line and paragraph separators, and the marks and embeddings that change
+ * the direction of text (which can make one name read as another).
+ */
+export const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g;
+
+/**
  * Name and detail for a Linux process from its comm and cmdline, with the rules of SCRIPT:
- * control characters become spaces (a tab or newline must not be able to forge another
- * row or log line), comm is cut at 64 characters and the command line at 240, and only
- * label()'s short detail is kept of it. null without a name. Used for the rows read by
- * wsl.exe and for the ones read from /proc inside WSL, so both follow the same rules.
+ * UNSAFE_CHARS become spaces, comm is cut at 64 characters and the command line at 240,
+ * and only label()'s short detail is kept of it. null without a name. Used for the rows
+ * read by wsl.exe and for the ones read from /proc inside WSL, so both follow the same
+ * rules.
  */
 export function procLabel(comm: string, cmdline: string): { name: string; detail: string | null } | null {
-  const c = comm.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 64);
-  return c ? label(c, cmdline.replace(/[\u0000-\u001f]/g, ' ').slice(0, 240)) : null;
+  const c = comm.replace(UNSAFE_CHARS, ' ').trim().slice(0, 64);
+  return c ? label(c, cmdline.replace(UNSAFE_CHARS, ' ').slice(0, 240)) : null;
 }
+
+/** Interpreter options after which the program's code itself follows, not a file. */
+const INLINE_CODE = /^(-c|-e|-p|--eval|--print)(=|$)/;
+/** A detail shown for a script: a file name, without spaces, quotes, = or the like. It is cut at 60. */
+const FILE_NAME = /^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]{0,254}$/;
+/** A module run with -m, such as http.server. */
+const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,254}$/;
 
 function label(comm: string, cmd: string): { name: string; detail: string | null } {
   const argv = cmd.trim().split(/\s+/).filter(Boolean);
@@ -119,11 +134,16 @@ function label(comm: string, cmd: string): { name: string; detail: string | null
   const key = exe.replace(/\d+(\.\d+)*$/, '');
   if (INTERPRETERS.has(exe) || INTERPRETERS.has(key)) {
     for (let i = 1; i < argv.length; i++) {
+      // Code given on the command line can hold anything, keys included: no detail.
+      if (INLINE_CODE.test(argv[i])) {
+        return { name: comm || exe, detail: null };
+      }
       if (argv[i] === '-m' && argv[i + 1]) {
-        return { name: comm || exe, detail: `-m ${argv[i + 1]}`.slice(0, 60) };
+        return { name: comm || exe, detail: MODULE_NAME.test(argv[i + 1]) ? `-m ${argv[i + 1]}`.slice(0, 60) : null };
       }
       if (!argv[i].startsWith('-')) {
-        return { name: comm || exe, detail: base(argv[i]).slice(0, 60) };
+        const file = base(argv[i]);
+        return { name: comm || exe, detail: FILE_NAME.test(file) ? file.slice(0, 60) : null };
       }
     }
   }

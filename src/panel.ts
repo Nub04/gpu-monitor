@@ -247,6 +247,8 @@ function html(): string {
 
   // Adapter, engine and process names come from drivers and from other programs, so
   // they are escaped before going into markup, and only clamped numbers reach CSS.
+  // As UNSAFE_CHARS in wsl.ts: controls, separators and direction marks become spaces.
+  const clean = (s) => String(s ?? '').replace(/[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\u2028\\u2029]/g, ' ');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const isNum = (v) => typeof v === 'number' && isFinite(v);
   const pct = (v) => isNum(v) ? Math.max(0, Math.min(100, v)) : 0;
@@ -388,7 +390,7 @@ function html(): string {
     if (p.detail) sub.push(p.detail);
     if (child && p.distro) sub.push(p.distro);
     const g = isNum(p.gpu) && gpus.has(p.gpu) ? gpus.get(p.gpu) : null;
-    return '<tr' + (child ? ' class="child"' : '') + (p.path ? ' title="' + esc(p.path) + '"' : '') + '>' +
+    return '<tr' + (child ? ' class="child"' : '') + (p.path ? ' title="' + esc(clean(p.path)) + '"' : '') + '>' +
       '<td><div class="pt">' + esc(title) + '</div>' + (sub.length ? '<div class="ps">' + esc(sub.join(' | ')) + '</div>' : '') + '</td>' +
       '<td class="num">' + (p.pid | 0) + '</td>' +
       '<td' + (g ? ' title="' + esc(g.name) + '"' : '') + '>' + (g ? esc(g.label) : '') + '</td>' +

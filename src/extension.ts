@@ -3,6 +3,7 @@ import fs = require('fs');
 import path = require('path');
 import { GpuService, Adapter, Snapshot, ProcessRow } from './gpuService';
 import { GpuDashboardPanel } from './panel';
+import { UNSAFE_CHARS } from './wsl';
 
 // Processes the dashboard refuses to end: killing these crashes or logs off Windows,
 // and vmwp/vmmem/vmmemWSL/wslservice would take every WSL distribution down with them.
@@ -90,7 +91,7 @@ function md(s: unknown): string {
  * clickable link, including command links, so brackets and parentheses are removed.
  */
 function plain(s: unknown): string {
-  return String(s ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').replace(/[[\]()<>`]/g, '').trim().slice(0, 80);
+  return String(s ?? '').replace(UNSAFE_CHARS, ' ').replace(/[[\]()<>`]/g, '').trim().slice(0, 80);
 }
 
 /** The status bar tooltip. Exported for the tests. */
