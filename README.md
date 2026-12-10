@@ -97,7 +97,7 @@ The `/proc` scan behind the process table in a window connected to WSL was measu
 
 The wall time of a scan was within 0.1 ms of its CPU time. Over the 1000 scans, heap used after garbage collection stayed within 0.1 MB, and the resident set grew in the first third of the run and then stayed flat. The scan uses synchronous reads in slices of about 2 ms, with a `setImmediate` between them; a slice ends after the read that passes 2 ms, so it can run a little longer, as the table shows. The same walk written with `fs.promises`, 16 processes at a time, took about 9 times the CPU (21.3 ms against 2.4 ms per scan, with 107 processes). Listing every `fd` folder with `fs.opendirSync` made V8 grow its young generation to about 54 MB over 1500 scans in a row (resident set 125 MB against 63 MB), so a folder of up to 4,096 open files is listed with one `fs.readdirSync` call.
 
-A process with more open files is read entry by entry with `fs.opendirSync`, checking the slice every 32 entries; its count comes from the size of its `fd` folder (Linux 6.2 and later; on older kernels, which give 0, the folder is listed in one call). One synthetic process holding N open files, on the same machine (`node --expose-gc`, 10 scans each, 3 at a million), listed in one call before and entry by entry now:
+A process with more open files is read entry by entry with `fs.opendirSync`, checking the slice every 32 entries; its count comes from the size of its `fd` folder (Linux 6.2 and later). Older kernels give 0 there, and the `FDSize` line of its `status` file, the size of its file table and so at least its number of open files, stands in for it. One synthetic process holding N open files, on the same machine (`node --expose-gc`, 10 scans each, 3 at a million), listed in one call before and entry by entry now:
 
 | Open files of one process | Longest hold, one call | Longest hold, entry by entry | CPU per scan, one call | CPU per scan, entry by entry | Resident set, entry by entry |
 |---|---|---|---|---|---|
@@ -105,7 +105,7 @@ A process with more open files is read entry by entry with `fs.opendirSync`, che
 | 100,000 | 95 ms | 4.5 ms | 64 ms | 164 ms | 62 MB |
 | 1,000,000 | 796 ms | 3.5 ms | 662 ms | 1761 ms | 65 MB |
 
-Reading entry by entry costs 2.1 to 2.7 times the CPU, and in these runs it held the extension host for 4.5 ms at most; such a process is read to its end only when none of its open files is `/dev/dxg`; one that has it open is read up to it. On a kernel before 6.2 every `fd` folder is listed in one call, as before, so this bound does not hold there.
+Reading entry by entry costs 2.1 to 2.7 times the CPU, and in these runs it held the extension host for 4.5 ms at most; such a process is read to its end only when none of its open files is `/dev/dxg`; one that has it open is read up to it.
 
 With the dashboard open (`node bench/poll-cost.js <out> dashboard 30`, three runs each without this scan and with it, on the same machine and Node, the tests' stand-in for nvidia-smi), the extension's CPU went from 37 to 45 ms per minute to 71 to 76 ms per minute, so +26 to +39 ms per minute, and it still started 10 processes per minute. With only the status bar (`focused`) nothing is scanned: 26 to 29 ms per minute, and no process started.
 

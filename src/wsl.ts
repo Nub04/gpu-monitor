@@ -358,10 +358,25 @@ export const FD_LIST_MAX = 4096;
  * run a little longer (3.6 ms at most in bench/poll-cost.js with 1112 processes). An fd
  * folder of up to FD_LIST_MAX entries is listed in one call; a larger one is read entry
  * by entry, with the slice check every 32 entries. The count is the folder's size, which
- * Linux gives from 6.2 on; an older kernel gives 0, and there every fd folder is listed in
- * one call, however large. Nothing is kept between scans; the
+ * Linux gives from 6.2 on; on an older kernel, which gives 0, FDSize from status (the
+ * size of the file table) stands in for it, so a large list is read entry by entry there
+ * too. Nothing is kept between scans; the
  * caller keeps the rows it shows.
  */
+/**
+ * FDSize from /proc/<pid>/status: the size of the process's file table, at least its
+ * number of open files. 0 when it cannot be read.
+ */
+function fdTableSize(dir: string): number {
+  try {
+    const m = /^FDSize:\s*(\d{1,10})\s*$/m.exec(fs.readFileSync(`${dir}/status`, 'latin1'));
+    return m ? parseInt(m[1], 10) : 0;
+  }
+  catch {
+    return 0;
+  }
+}
+
 export class DxgScanner {
   /** Where /proc is mounted. A field, so that tests can use a fake one. */
   root = DXG_DEFAULTS.root;
@@ -477,8 +492,9 @@ export class DxgScanner {
           continue;
         }
       }
-      // The fd folder's size is the number of open files (Linux 6.2 and later; 0 means
-      // not known). Up to FD_LIST_MAX the list is read in one call: fs.opendirSync would
+      // The fd folder's size is the number of open files (Linux 6.2 and later). Older
+      // kernels give 0; there FDSize from status, the size of the process's file table
+      // and so at least its number of open files, is the bound. Up to FD_LIST_MAX the list is read in one call: fs.opendirSync would
       // allow stopping partway, but its directory handles, tracked by the garbage
       // collector, made V8 grow its young generation to about 50 MB over repeated scans.
       // A longer list (a process with up to a million files) is read entry by entry
@@ -486,7 +502,7 @@ export class DxgScanner {
       let fds: string[] | undefined;
       let handle: fs.Dir | undefined;
       try {
-        const size = fs.statSync(`${dir}/fd`).size;
+        const size = fs.statSync(`${dir}/fd`).size || fdTableSize(dir);
         if (size > FD_LIST_MAX) {
           handle = fs.opendirSync(`${dir}/fd`, { bufferSize: 128 });
         }

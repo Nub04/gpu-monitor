@@ -982,7 +982,27 @@ test('changing the lookup drops a scan that is running', { skip: !LINUX && 'the 
   }
 });
 
-test('a kernel that gives no fd count (size 0) has the folder listed in one call', { skip: NO_LINKS }, async () => {
+test('a kernel that gives no fd count (size 0) bounds the list by FDSize from status', { skip: NO_LINKS }, async () => {
+  // FDSize is the size of the process's file table, at least its number of open files.
+  for (const [fdSize, log] of [[8192, { opened: 1, closed: 1, listed: 0 }], [64, { opened: 0, closed: 0, listed: 1 }]]) {
+    const holder = filler(100);
+    holder[50] = DEV;
+    const root = fakeProc({ [BASE + 1]: { comm: 'holder', start: 3, fds: holder } });
+    fs.writeFileSync(path.join(root, String(BASE + 1), 'status'), `Name:\tholder\nUmask:\t0022\nState:\tS (sleeping)\nFDSize:\t${fdSize}\nGroups:\t\n`);
+    const b = sizedFd(0, root, BASE + 1);
+    try {
+      const rows = await scanner(root).scan();
+      assert.deepEqual(rows.map(r => r.pid), [BASE + 1]);
+      assert.deepEqual(b.log, log, `FDSize ${fdSize}`);
+    }
+    finally {
+      b.restore();
+      remove(root);
+    }
+  }
+});
+
+test('a kernel that gives no fd count (size 0) and no FDSize has the folder listed in one call', { skip: NO_LINKS }, async () => {
   const holder = filler(5000);
   holder[4000] = DEV;
   const root = fakeProc({ [BASE + 1]: { comm: 'holder', start: 3, fds: holder } });
