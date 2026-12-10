@@ -21,7 +21,9 @@
 //
 // Days:
 //   linux        this machine's own path: nvidia-smi (the fake one) in loop mode while
-//                focused and one-shot calls in the background.
+//                focused and one-shot calls in the background, and as inside WSL the
+//                scan for processes holding /dev/dxg, over a fake /proc whose holders
+//                change every round (the run fails if none is ever listed).
 //   helper       the Windows path, through stand-ins for gpumon.exe, the helper built on
 //                the machine, the PowerShell collector and wsl.exe, as the tests drive it.
 //   idle         linux, with an idle stretch every round: throttled in the background,
@@ -98,6 +100,8 @@ const MEASURES = [
   { key: 'kills', label: 'ends waiting for an answer', limit: 0.02 },
   { key: 'wakers', label: 'NVIDIA users counted', limit: 0.02 },
   { key: 'wsl', label: 'WSL processes kept', limit: 0.02 },
+  { key: 'dxg', label: 'WSL /dev/dxg rows kept', limit: 0.02 },
+  { key: 'dxgBusy', label: '/proc scans running', limit: 0.02 },
   { key: 'modules', label: 'extension modules loaded', limit: 0.02 },
   { key: 'logLines', label: 'log lines written in the round', limit: 0.1 }
 ];
@@ -433,6 +437,47 @@ function appRows(n) {
   return rows;
 }
 
+/**
+ * The linux days run as inside WSL, with the /proc scan for /dev/dxg pointed at this fake
+ * /proc: twenty processes without the device and five PIDs of which three hold it in
+ * each round, a different three from round to round. PIDs above pid_max, as above.
+ */
+const DXG_BASE = 4194500;
+function dxgProc(dir) {
+  const root = path.join(dir, 'proc');
+  fs.mkdirSync(path.join(root, 'sys', 'kernel'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'sys', 'kernel', 'osrelease'), 'soak-microsoft-standard-WSL2\n');
+  const put = (pid, holds) => {
+    const d = path.join(root, String(pid));
+    fs.mkdirSync(path.join(d, 'fd'), { recursive: true });
+    fs.writeFileSync(path.join(d, 'comm'), `soak-gpu-${pid - DXG_BASE}\n`);
+    fs.writeFileSync(path.join(d, 'cmdline'), `/usr/bin/soak-gpu\0serve\0--token=x\0`);
+    fs.writeFileSync(path.join(d, 'stat'), `${pid} (soak-gpu) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${pid} 1000 100\n`);
+    const fds = ['/dev/null', 'socket:[1]', 'pipe:[2]', holds ? '/dev/dxg' : '/dev/null', 'anon_inode:[eventfd]'];
+    fds.forEach((t, k) => fs.symlinkSync(t, path.join(d, 'fd', String(k))));
+  };
+  for (let k = 0; k < 20; k++) {
+    put(DXG_BASE + 100 + k, false);
+  }
+  return {
+    root,
+    churn(i) {
+      for (let k = 0; k < 5; k++) {
+        const pid = DXG_BASE + k;
+        const want = (i + k) % 5 < 3;
+        const has = fs.existsSync(path.join(root, String(pid)));
+        if (want && !has) {
+          put(pid, true);
+        }
+        else if (!want && has) {
+          fs.rmSync(path.join(root, String(pid)), { recursive: true, force: true });
+        }
+      }
+    }
+  };
+}
+const isDxg = (p) => p.pid >= DXG_BASE && p.pid < DXG_BASE + 200;
+
 // ---------------------------------------------------------------- the day
 
 class Day {
@@ -444,7 +489,7 @@ class Day {
     this.samplesSeen = 0;
     this.act = {
       samples: 0, opens: 0, shows: 0, focus: 0, battery: 0, settings: 0, pauses: 0, restarts: 0, dies: 0, diesWaited: 0,
-      fallbacks: 0, ends: 0, idle: 0, logLines: 0, logBytes: 0
+      fallbacks: 0, ends: 0, idle: 0, logLines: 0, logBytes: 0, dxgSamples: 0
     };
     this.series = {};
     for (const m of MEASURES) {
@@ -482,11 +527,19 @@ class Day {
     this.context = context;
     r.ext.activate(context);
     this.svc = context.subscriptions[0];
+    if (!this.helper) {
+      this.dxgProc = dxgProc(work);
+      this.dxgProc.churn(0);
+      Object.assign(this.svc.dxg, { root: this.dxgProc.root, dev: '/dev/dxg', inside: true });
+    }
     this.rowsMax = 0;
     this.svc.onSnapshot((snap) => {
       this.samplesSeen++;
       if (snap.processes.length > this.rowsMax) {
         this.rowsMax = snap.processes.length;
+      }
+      if (snap.processes.some(isDxg)) {
+        this.act.dxgSamples++;
       }
     });
   }
@@ -795,6 +848,11 @@ class Day {
       }
       else {
         await this.end(panel, 4194403);
+        // A /dev/dxg row: refused by the start-time check, which reads the real /proc.
+        const g = this.svc.lastSnapshot.processes.find(isDxg);
+        if (g) {
+          await this.end(panel, g.pid);
+        }
       }
     }
     if (i % 2 === 0) {
@@ -932,6 +990,8 @@ class Day {
     for (const d of svc.wsl.result.distros) {
       wsl += d.procs.length;
     }
+    const dxg = svc.procs.filter(isDxg).length + (svc.dxgRows?.length ?? 0);
+    const dxgBusy = svc.dxg?.busy ? 1 : 0;
     const v = {
       heapUsed: mem.heapUsed, external: mem.external, arrayBuffers: mem.arrayBuffers, rss: mem.rss,
       oldSpace: spaces.old_space ?? NaN, codeSpace: (spaces.code_space ?? 0) + (spaces.code_large_object_space ?? 0),
@@ -943,7 +1003,7 @@ class Day {
       listeners: this.stub.liveListeners(), commands: this.vscode.commandCount(), subscriptions: this.context.subscriptions.length,
       panels: this.Panel.current ? 1 : 0, history, historyGpus: this.Panel.history.size,
       rows: svc.lastSnapshot?.processes?.length ?? 0, procs: svc.procs.length, nvRows: svc.nv.rows.size,
-      kills: svc.kills.size, wakers: svc.nvWakers.size, wsl, modules, logLines: log.lines, rowsMax: this.rowsMax
+      kills: svc.kills.size, wakers: svc.nvWakers.size, wsl, dxg, dxgBusy, modules, logLines: log.lines, rowsMax: this.rowsMax
     };
     this.rowsMax = 0;
     for (const m of MEASURES) {
@@ -968,6 +1028,7 @@ class Day {
     const t0 = Date.now();
     for (let i = 0; i < this.rounds; i++) {
       const before = this.samplesSeen;
+      this.dxgProc?.churn(i);
       await this.round(i);
       if (this.samplesSeen - before < 1) {
         throw new Error(`${this.kind}: round ${i} saw no sample`);
@@ -985,6 +1046,9 @@ class Day {
     }
     if (this.resume) {
       await this.resume();
+    }
+    if (this.dxgProc && !this.act.dxgSamples) {
+      throw new Error(`${this.kind}: no /dev/dxg row was ever listed, so the /proc scan was not exercised`);
     }
     this.act.samples = this.samplesSeen;
     const ms = Date.now() - t0;
@@ -1252,7 +1316,8 @@ function report(results, header) {
       MEASURES.map(m => ({ m, s: sum[m.key] }))));
     lines.push(`  replayed: ${a.opens} dashboard opens, ${a.shows} hide and show, ${a.focus} focus lost and regained, ${a.battery} pauses on battery, ` +
       `${a.settings} settings changes, ${a.pauses} pause and resume, ${a.restarts} Restart Collector, ${a.dies} collector deaths ` +
-      `(${a.diesWaited} restarts waited for in real time), ${a.fallbacks} helper failures, ${a.ends} ends from the table, ${a.idle} idle stretches`);
+      `(${a.diesWaited} restarts waited for in real time), ${a.fallbacks} helper failures, ${a.ends} ends from the table, ${a.idle} idle stretches` +
+      (a.dxgSamples ? `, ${a.dxgSamples} samples with /dev/dxg rows` : ''));
     lines.push(`  processes started: ${Object.entries(r.spawned).map(([k, v]) => `${k} ${v}`).join(', ')}`);
     lines.push(`  log: ${a.logLines} lines, ${(a.logBytes / 1024).toFixed(0)} KB over the run`);
     const l = r.left;
