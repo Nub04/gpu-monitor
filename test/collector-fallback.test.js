@@ -17,7 +17,8 @@ const path = require('path');
 const { service } = require('./support/load');
 const stub = require('./support/vscode');
 
-const SCRIPT = path.join(__dirname, '..', 'media', 'gpu-collector.ps1');
+// GPU_MONITOR_COLLECTOR points the tests at another copy of the script (mutation runs).
+const SCRIPT = process.env.GPU_MONITOR_COLLECTOR || path.join(__dirname, '..', 'media', 'gpu-collector.ps1');
 const WSL_PS = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe';
 
 function powershell() {
@@ -133,6 +134,9 @@ const CASES = [
   { name: 'no-name-match', controllers: [{ ...NV, Name: 'NVIDIA Test A' }, { ...C4060, Name: 'NVIDIA Test B' }], registry: [], samples: [], nv: [{ ...SMI, name: 'NVIDIA Test C' }] },
   // One GPU and one row: the row is that GPU's, whatever its name.
   { name: 'one-blind', controllers: [{ ...NV, Name: 'NVIDIA Test A' }], registry: [], samples: [], nv: [{ ...SMI, name: 'NVIDIA Test C' }] },
+  // Two cards of one model, and the registry gives that model one active LUID (the other
+  // card's key is missing or idle): it may be either card's, so neither is tied.
+  { name: 'twins-one-luid', controllers: [NV, { ...NV, PNPDeviceID: NV.PNPDeviceID.replace('0008', '0010') }], registry: [REG[1]], samples: FOUR },
   { name: 'shared-luid', controllers: [NV, IGPU], registry: [...REG, { luid: KEY.nv, pair: '8086:5678' }], samples: FOUR },
   { name: 'one', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), mem(L.igpu, 64)] },
   { name: 'one-of-two', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), eng(L.basic, '3D', 1)] },
@@ -225,6 +229,7 @@ test('without a certain tie a controller shows no load or memory, not 0% or anot
 
 test('two controllers of one model, or a LUID the registry gives to two models, are not tied', { skip: SKIP }, () => {
   assert.deepStrictEqual(view(get('twins')), [['NVIDIA Test GPU', null, null, null], ['NVIDIA Test GPU', null, null, null]]);
+  assert.deepStrictEqual(view(get('twins-one-luid')), [['NVIDIA Test GPU', null, null, null], ['NVIDIA Test GPU', null, null, null]]);
   // Each still gets its own nvidia-smi row.
   assert.deepStrictEqual(view(get('twins-smi')), [['NVIDIA Test GPU', 33, 2000, null], ['NVIDIA Test GPU', 77, 3000, null]]);
   // The NVIDIA GPU's LUID is also listed for the integrated model, so neither is certain.
