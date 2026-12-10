@@ -1546,13 +1546,16 @@ export class GpuService implements vscode.Disposable {
     let processes: ProcessRow[] = [];
     if (process.platform === 'linux') {
       this.nv.latest(this.intervalMs * 3 + 5000).forEach((r, i) => adapters.push(rowToAdapter(r, i)));
-      if (adapters.length && this.wantProcesses) {
+      // Inside WSL the /proc walk lists the programs using the GPU even when nvidia-smi
+      // gives no readings (none installed, or a GPU it does not read).
+      const smi = adapters.length > 0;
+      if ((smi || (this.dxg.lookup !== 'off' && this.dxg.isInside())) && this.wantProcesses) {
         // A second nvidia-smi call, so it is made at most every 5 s, and inside WSL a walk
         // of /proc at every second of these. A walk still running is never overlapped:
         // the table stays as it is and the next sample tries again.
         if (Date.now() - this.procsAt >= 5000 && !this.dxg.busy) {
           this.procsAt = Date.now();
-          const rows = await this.linuxProcesses();
+          const rows = await this.linuxProcesses(smi);
           // Kept only while the dashboard still wants them: it may have been closed or
           // hidden during the query. This sample still carries them, as before.
           if (this.wantProcesses) {
@@ -1584,9 +1587,10 @@ export class GpuService implements vscode.Disposable {
    * nvidia-smi lists none, the processes holding /dev/dxg, at most processes.maxRows of
    * them. For a PID in both, the nvidia-smi row is kept, with its memory figure.
    */
-  private async linuxProcesses(): Promise<ProcessRow[]> {
+  /** The process table on Linux. nvidia-smi's compute query runs only when smi is set. */
+  private async linuxProcesses(smi = true): Promise<ProcessRow[]> {
     const scan = Date.now() - this.dxgAt >= 10000;
-    const [rows, found] = await Promise.all([this.computeApps(), scan ? this.dxg.scan(this.rows) : undefined]);
+    const [rows, found] = await Promise.all([smi ? this.computeApps() : Promise.resolve([]), scan ? this.dxg.scan(this.rows) : undefined]);
     let dxg = this.dxgRows;
     if (scan) {
       // undefined: not inside WSL, lookup off, or the scan was stopped. A stopped scan is

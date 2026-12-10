@@ -527,6 +527,9 @@ test('inside WSL the table lists the /dev/dxg holders, and nvidia-smi rows win f
   const { svc, snaps } = make(root);
   try {
     svc.start();
+    // The table is shown once nvidia-smi gives readings, so its first read includes
+    // nvidia-smi's compute processes.
+    await until(() => snaps.some(s => s.adapters.length), 4000);
     svc.setProcessDetail(true, true);
     await until(() => snaps.some(s => s.processes.length === 2), 4000);
     const last = snaps.filter(s => s.processes.length).pop();
@@ -538,6 +541,38 @@ test('inside WSL the table lists the /dev/dxg holders, and nvidia-smi rows win f
   finally {
     svc.dispose();
     smi.apps([]);
+    remove(root);
+  }
+});
+
+test('inside WSL the holders are listed without nvidia-smi readings too, and nvidia-smi is not asked for processes then', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  const root = fakeProc({ [BASE + 1]: { comm: 'directml-app', cmdline: ['python3', 'infer.py'], fds: [DEV], start: 7 } });
+  process.env.FAKE_SMI_SILENT = '1';
+  const before = smi.starts().length;
+  try {
+    for (const lookup of ['user', 'off']) {
+      const { svc, snaps } = make(root, { 'wsl.processLookup': lookup });
+      try {
+        svc.start();
+        svc.setProcessDetail(true, true);
+        await until(() => snaps.some(s => s.processes.length), lookup === 'off' ? 1500 : 4000);
+        assert.ok(snaps.every(s => !s.adapters.length), 'nvidia-smi gave no readings');
+        if (lookup === 'off') {
+          assert.ok(snaps.every(s => !s.processes.length), 'listed with the lookup off');
+        }
+        else {
+          assert.deepEqual(snaps.filter(s => s.processes.length).pop()?.processes.map(p => [p.pid, p.name, p.detail]), [[BASE + 1, 'directml-app', 'infer.py']]);
+        }
+      }
+      finally {
+        svc.dispose();
+      }
+    }
+    const queries = smi.starts().slice(before).filter(l => /query-compute-apps/.test(l));
+    assert.deepEqual(queries, [], 'nvidia-smi asked for compute processes without readings');
+  }
+  finally {
+    delete process.env.FAKE_SMI_SILENT;
     remove(root);
   }
 });
