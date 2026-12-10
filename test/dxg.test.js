@@ -123,7 +123,7 @@ test('the walk stops at the first /dev/dxg link and reads nothing else of proces
     const links = w.seen.filter(([n, p]) => n === 'readlinkSync' && p.includes(`/${BASE + 1}/fd/`)).map(([, p]) => fds[Number(path.basename(p))]);
     assert.deepEqual(links.filter(l => l === DEV), [DEV], 'not one /dev/dxg link read');
     assert.equal(links[links.length - 1], DEV, 'links read after the first /dev/dxg');
-    const other = w.seen.filter(([n, p]) => p.includes(`/${BASE + 2}/`) && n !== 'readlinkSync' && n !== 'readdirSync');
+    const other = w.seen.filter(([n, p]) => p.includes(`/${BASE + 2}/`) && n !== 'readlinkSync' && n !== 'readdirSync' && !(n === 'statSync' && p.endsWith('/fd')));
     assert.deepEqual(other, [], 'comm, cmdline, stat or exe read of a process without /dev/dxg');
   }
   finally {
@@ -182,7 +182,7 @@ test('a process whose files may not be read ends at once, and the others are sti
   try {
     assert.deepEqual(rows.map(r => r.name), ['mine']);
     const theirs = w.seen.filter(([, p]) => p.includes(`/${BASE + 1}/`));
-    assert.deepEqual(theirs.map(([n]) => n), ['readdirSync'], 'only the refused directory');
+    assert.deepEqual(theirs.map(([n]) => n), ['statSync', 'readdirSync'], 'only the size and the refused list of its fd directory');
   }
   finally {
     remove(root);
@@ -206,9 +206,89 @@ test("as root with the lookup on 'user', other users' processes are not read", {
   }
 });
 
+/**
+ * Report a larger fd folder for pid than FD_LIST_MAX, as the kernel gives a process with
+ * that many files, and record the folder handles opened and closed.
+ */
+function bigFd(root, ...pids) {
+  const { FD_LIST_MAX } = require(path.join(OUT, 'wsl.js'));
+  const orig = { statSync: fs.statSync, opendirSync: fs.opendirSync, readdirSync: fs.readdirSync };
+  const log = { opened: 0, closed: 0, listed: 0 };
+  const big = new Set(pids.map(pid => path.join(root, String(pid), 'fd')));
+  fs.statSync = function (p, ...rest) {
+    const st = orig.statSync.call(this, p, ...rest);
+    return big.has(String(p)) ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { size: FD_LIST_MAX + 1 }) : st;
+  };
+  fs.readdirSync = function (p, ...rest) {
+    if (big.has(String(p))) {
+      log.listed++;
+    }
+    return orig.readdirSync.call(this, p, ...rest);
+  };
+  fs.opendirSync = function (p, ...rest) {
+    const d = orig.opendirSync.call(this, p, ...rest);
+    if (big.has(String(p))) {
+      log.opened++;
+      const close = d.closeSync.bind(d);
+      d.closeSync = () => { log.closed++; return close(); };
+    }
+    return d;
+  };
+  return { log, restore: () => Object.assign(fs, orig) };
+}
+
+test('a process with more files than FD_LIST_MAX is read entry by entry, yielding within its list, and its folder is closed', { skip: NO_LINKS }, async () => {
+  // BASE + 1 holds no device, so its whole list is read; BASE + 2 holds it among many.
+  const holder = filler(3000);
+  holder[1500] = DEV;
+  const root = fakeProc({ [BASE + 1]: { comm: 'many', start: 9, fds: filler(3000) }, [BASE + 2]: { comm: 'holder', start: 10, fds: holder } });
+  try {
+    // With a 0 ms slice the walk yields every 32 entries of BASE + 1's list.
+    let b = bigFd(root, BASE + 1, BASE + 2);
+    let turns = 0;
+    let rows;
+    try {
+      const s = scanner(root, { sliceMs: 0 });
+      const p = s.scan();
+      let done = false;
+      p.then(() => { done = true; });
+      while (!done) {
+        turns++;
+        await new Promise(r => setImmediate(r));
+      }
+      rows = await p;
+    }
+    finally {
+      b.restore();
+    }
+    assert.deepEqual(rows.map(r => r.pid), [BASE + 2]);
+    assert.deepEqual(b.log, { opened: 2, closed: 2, listed: 0 }, 'one handle each, closed; no list read in one call');
+    assert.ok(turns >= Math.floor(3000 / 32), `other code ran ${turns} times during the scan`);
+    // Aborted in the middle of that list: nothing is returned and the handle is closed.
+    b = bigFd(root, BASE + 1);
+    try {
+      const s = scanner(root, { sliceMs: 0 });
+      const p = s.scan();
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setImmediate(r));
+      }
+      assert.equal(b.log.opened, 1, 'the list is being read');
+      s.abort();
+      assert.equal(await p, undefined);
+    }
+    finally {
+      b.restore();
+    }
+    assert.deepEqual(b.log, { opened: 1, closed: 1, listed: 0 });
+  }
+  finally {
+    remove(root);
+  }
+});
+
 test('a process that exits during the scan is left out, wherever the scan was', { skip: NO_LINKS }, async () => {
   const procs = {};
-  for (let k = 1; k <= 6; k++) {
+  for (let k = 1; k <= 7; k++) {
     procs[BASE + k] = { comm: `p${k}`, fds: ['/dev/null', DEV], start: 100 + k };
   }
   const root = fakeProc(procs);
@@ -219,10 +299,11 @@ test('a process that exits during the scan is left out, wherever the scan was', 
     [BASE + 2]: ['readlinkSync', '/fd/1'],
     [BASE + 3]: ['readFileSync', '/comm'],
     [BASE + 4]: ['openSync', '/cmdline'],
-    [BASE + 5]: ['readFileSync', '/stat']
+    [BASE + 5]: ['readFileSync', '/stat'],
+    [BASE + 6]: ['statSync', '/fd']
   };
   const orig = {};
-  for (const n of ['readdirSync', 'readlinkSync', 'readFileSync', 'openSync']) {
+  for (const n of ['readdirSync', 'readlinkSync', 'readFileSync', 'openSync', 'statSync']) {
     orig[n] = fs[n];
     fs[n] = function (p, ...rest) {
       for (const [pid, [call, tail]] of Object.entries(exitAt)) {
@@ -242,7 +323,7 @@ test('a process that exits during the scan is left out, wherever the scan was', 
     Object.assign(fs, orig);
     remove(root);
   }
-  assert.deepEqual(rows.map(r => r.pid), [BASE + 6]);
+  assert.deepEqual(rows.map(r => r.pid), [BASE + 7]);
 });
 
 test('kernel threads (no files, no command line, no program) are not listed or read further', { skip: NO_LINKS }, async () => {
@@ -260,7 +341,7 @@ test('kernel threads (no files, no command line, no program) are not listed or r
   }
   try {
     assert.deepEqual(rows.map(r => r.name), ['app']);
-    assert.deepEqual(w.seen.filter(([, p]) => p.includes(`/${BASE + 1}/`)).map(([n]) => n), ['readdirSync']);
+    assert.deepEqual(w.seen.filter(([, p]) => p.includes(`/${BASE + 1}/`)).map(([n]) => n), ['statSync', 'readdirSync']);
   }
   finally {
     remove(root);

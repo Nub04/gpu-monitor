@@ -285,6 +285,12 @@ function readHead(file: string, max: number): string {
 const pause = () => new Promise<void>(r => setImmediate(r));
 
 /**
+ * The longest fd list read in one call (see DxgScanner.walk). Listing 4,096 entries of
+ * /proc/<pid>/fd took about 2 ms on WSL2; longer lists are read entry by entry.
+ */
+export const FD_LIST_MAX = 4096;
+
+/**
  * The processes holding /dev/dxg open, read from /proc when the extension itself runs
  * inside WSL (a VS Code window connected to WSL). nvidia-smi lists no compute processes
  * there, so without this the process table would stay empty while programs use the GPU.
@@ -415,42 +421,70 @@ export class DxgScanner {
           continue;
         }
       }
-      let fds: string[];
+      // The fd folder's size is the number of open files (Linux 6.2 and later; 0 means
+      // not known). Up to FD_LIST_MAX the list is read in one call: fs.opendirSync would
+      // allow stopping partway, but its directory handles, tracked by the garbage
+      // collector, made V8 grow its young generation to about 50 MB over repeated scans.
+      // A longer list (a process with up to a million files) is read entry by entry
+      // through one handle, closed in the finally below, so the walk can yield within it.
+      let fds: string[] | undefined;
+      let handle: fs.Dir | undefined;
       try {
-        // One call for the whole list. fs.opendirSync would allow stopping partway, but
-        // its directory handles, tracked by the garbage collector, made V8 grow its young
-        // generation to about 50 MB over repeated scans; this list does not.
-        fds = fs.readdirSync(`${dir}/fd`);
+        const size = fs.statSync(`${dir}/fd`).size;
+        if (size > FD_LIST_MAX) {
+          handle = fs.opendirSync(`${dir}/fd`, { bufferSize: 128 });
+        }
+        else {
+          fds = fs.readdirSync(`${dir}/fd`);
+        }
       }
       catch {
         // EACCES (another user's process) or ENOENT (gone): this PID ends here.
         continue;
       }
-      for (let k = 0; k < fds.length; k++) {
-        // A process with thousands of files yields within its own list too.
-        if ((k & 31) === 31 && performance.now() - t >= this.sliceMs) {
-          await pause();
-          if (gen !== this.gen) {
-            return undefined;
+      try {
+        for (let k = 0; ; k++) {
+          // A process with thousands of files yields within its own list too.
+          if ((k & 31) === 31 && performance.now() - t >= this.sliceMs) {
+            await pause();
+            if (gen !== this.gen) {
+              return undefined;
+            }
+            t = performance.now();
           }
-          t = performance.now();
+          let fd: string | undefined;
+          try {
+            fd = fds ? fds[k] : handle!.readSync()?.name;
+          }
+          catch {
+            break;
+          }
+          if (fd === undefined) {
+            break;
+          }
+          let link: string;
+          try {
+            link = fs.readlinkSync(`${dir}/fd/${fd}`);
+          }
+          catch (e: any) {
+            // ENOENT: this file was closed after the list was read; the others may still
+            // be open. Any other error (the process is gone or may not be read) ends it.
+            if (e?.code === 'ENOENT') {
+              continue;
+            }
+            break;
+          }
+          if (link === this.dev) {
+            found.push(Number(name));
+            break;
+          }
         }
-        let link: string;
+      }
+      finally {
         try {
-          link = fs.readlinkSync(`${dir}/fd/${fds[k]}`);
+          handle?.closeSync();
         }
-        catch (e: any) {
-          // ENOENT: this file was closed after the list was read; the others may still
-          // be open. Any other error (the process is gone or may not be read) ends it.
-          if (e?.code === 'ENOENT') {
-            continue;
-          }
-          break;
-        }
-        if (link === this.dev) {
-          found.push(Number(name));
-          break;
-        }
+        catch { /* already closed */ }
       }
     }
     // /proc lists PIDs in order; another file system may not.
