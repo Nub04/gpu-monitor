@@ -1087,3 +1087,19 @@ test('the wsl.exe script keeps the command line\'s separators and turns other co
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('node\'s long preload options pass their value over, as -r does', () => {
+  const { procLabel } = require(path.join(OUT, 'wsl.js'));
+  const detail = (...argv) => procLabel('app', argv.join('\0')).detail;
+  assert.equal(detail('node', '--require', './hook.js', 'app.js'), 'app.js');
+  assert.equal(detail('node', '--import', './register.mjs', 'app.mjs'), 'app.mjs');
+  assert.equal(detail('node', '--loader', './loader.mjs', 'app.js'), 'app.js');
+  assert.equal(detail('node', '--experimental-loader', './loader.mjs', 'app.js'), 'app.js');
+  assert.equal(detail('/usr/bin/node-26', '--require', 'hook.js', 'app.js'), 'app.js');
+  assert.equal(detail('node', '--require', 'hook.js'), null);
+  // With =, option and value are one argument, which starts with a dash.
+  assert.equal(detail('node', '--require=./hook.js', 'app.js'), 'app.js');
+  // An option no list names can still have a script file name as its value: that name is
+  // shown, and nothing else of the option is.
+  assert.equal(detail('python3', '--config', 'conf.py', 'app.py'), 'conf.py');
+});

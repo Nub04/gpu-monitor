@@ -137,14 +137,16 @@ const INLINE_CODE = /^(--eval|--print)(=|$)|^-[A-Za-z]*[cep][A-Za-z]*$/;
 /**
  * Per interpreter, the options whose next argument is code or a library rather than the
  * script, alone or ending a cluster: perl's and julia's -E (code), php's -r (code), and
- * node's and ruby's -r (a library). Other interpreters' -E or -r take no argument
- * (python -E) or are not these options, and java -jar names the program itself.
+ * node's and ruby's -r (a library), with node's long forms of it: --require, --import,
+ * --loader and --experimental-loader. Other interpreters' -E or -r take no argument
+ * (python -E) or are not these options, and java -jar names the program itself. Another
+ * option's value is passed over only when it is no script file name (SCRIPT_NAME).
  */
 const CODE_ARG: Record<string, RegExp> = {
   perl: /^-[A-Za-z]*E$/,
   julia: /^-[A-Za-z]*E$/,
   php: /^-[A-Za-z]*r$/,
-  node: /^-[A-Za-z]*r$/,
+  node: /^-[A-Za-z]*r$|^--(require|import|loader|experimental-loader)$/,
   ruby: /^-[A-Za-z]*r$/
 };
 /**
