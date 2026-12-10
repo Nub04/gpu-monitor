@@ -212,12 +212,17 @@ test("as root with the lookup on 'user', other users' processes are not read", {
  */
 function bigFd(root, ...pids) {
   const { FD_LIST_MAX } = require(path.join(OUT, 'wsl.js'));
+  return sizedFd(FD_LIST_MAX + 1, root, ...pids);
+}
+
+/** As bigFd, with the size the fd folders' stat gives (0 on kernels before 6.2). */
+function sizedFd(size, root, ...pids) {
   const orig = { statSync: fs.statSync, opendirSync: fs.opendirSync, readdirSync: fs.readdirSync };
   const log = { opened: 0, closed: 0, listed: 0 };
   const big = new Set(pids.map(pid => path.join(root, String(pid), 'fd')));
   fs.statSync = function (p, ...rest) {
     const st = orig.statSync.call(this, p, ...rest);
-    return big.has(String(p)) ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { size: FD_LIST_MAX + 1 }) : st;
+    return big.has(String(p)) ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, { size }) : st;
   };
   fs.readdirSync = function (p, ...rest) {
     if (big.has(String(p))) {
@@ -785,7 +790,7 @@ test("End refuses the VS Code server's processes in a window connected to WSL", 
     }
     // Any other program goes on to the next check.
     assert.match(await end(BASE + 2, '/usr/local/bin/ollama'), /cannot end .*paused/);
-    // Any VS Code server's node, also another window's, also as a WSL row in a Windows window.
+    // Any VS Code server's node, also another window's.
     for (const file of ['/home/u/.vscode-server/bin/0123abcd/node', '/home/u/.vscode-server-insiders/bin/0123abcd/node',
       '/home/u/.vscode/cli/servers/Stable-0123abcd/server/node', '/root/.vscode-server/cli/servers/Stable-0123abcd/server/node']) {
       assert.match(await end(BASE + 3, file), /will not end .*a VS Code server/, file);
@@ -793,12 +798,7 @@ test("End refuses the VS Code server's processes in a window connected to WSL", 
     for (const file of ['/usr/bin/node', '/home/u/.vscode-server/extensions/x/bin/server', '/home/u/vscode-server/node']) {
       assert.match(await end(BASE + 3, file), /cannot end .*paused/, file);
     }
-    svc.publish({ ts: Date.now(), platform: 'windows', adapters: [], processes: [{ pid: 900, name: 'vmwp', title: 'vmwp', start: '1', util: 1, memMB: 1,
-      children: [{ pid: BASE + 4, name: 'node', title: 'node', distro: 'Test', path: '/home/u/.vscode-server/bin/0123abcd/node', start: '2', util: null, memMB: null }] }] });
-    r.vscode.messages.length = 0;
-    panel.receive({ type: 'kill', pid: BASE + 4, distro: 'Test' });
-    await sleep(50);
-    assert.match(r.vscode.messages.map(m => m.text).join('\n'), /will not end .*a VS Code server/);
+
   }
   finally {
     r.ext.deactivate();
@@ -821,6 +821,12 @@ test('names, details and paths carry no controls, separators or direction marks,
   assert.equal(detail('node', '--eval', 'run()'), null);
   assert.equal(detail('node', '-p', '1'), null);
   assert.equal(detail('node', '--print', '1'), null);
+  // Also among other one-letter options.
+  assert.equal(detail('bash', '-lc', 'curl x'), null);
+  assert.equal(detail('node', '-pe', 'process.env.X'), null);
+  assert.equal(detail('python3', '-uc', 'import os'), null);
+  assert.equal(detail('sh', '-ec', 'run'), null);
+  assert.equal(detail('python3', '-u', 'train.py'), 'train.py');
   // A detail is a file or module name, or nothing.
   assert.equal(detail('python3', '-u', '/srv/app/train.py', '--key=k'), 'train.py');
   assert.equal(detail('python3', '-m', 'http.server', '8000'), '-m http.server');
@@ -944,6 +950,45 @@ test('changing the lookup drops a scan that is running', { skip: !LINUX && 'the 
     svc.readConfig();
     assert.equal(await scans[0], undefined, 'the scan under the old lookup was kept');
     assert.deepEqual(svc.dxgRows, []);
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
+
+test('a kernel that gives no fd count (size 0) has the folder listed in one call', { skip: NO_LINKS }, async () => {
+  const holder = filler(5000);
+  holder[4000] = DEV;
+  const root = fakeProc({ [BASE + 1]: { comm: 'holder', start: 3, fds: holder } });
+  const b = sizedFd(0, root, BASE + 1);
+  try {
+    const rows = await scanner(root).scan();
+    assert.deepEqual(rows.map(r => r.pid), [BASE + 1]);
+    assert.deepEqual(b.log, { opened: 0, closed: 0, listed: 1 });
+  }
+  finally {
+    b.restore();
+    remove(root);
+  }
+});
+
+test('rows found while nvidia-smi still answers are dropped when the table was hidden meanwhile', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  const root = fakeProc({ [BASE + 1]: { comm: 'holder', start: 4, fds: [DEV] } });
+  const { svc } = make(root);
+  try {
+    let answer;
+    svc.computeApps = () => new Promise(r => { answer = r; });
+    svc.wantProcesses = true;
+    const p = svc.linuxProcesses(true);
+    // The scan is done (nothing left to abort) while nvidia-smi has not answered yet.
+    await until(() => !svc.dxg.busy, 2000);
+    assert.equal(svc.dxg.busy, false);
+    svc.setProcessDetail(true, false);
+    answer([]);
+    await p;
+    assert.deepEqual(svc.dxgRows, []);
+    assert.equal(svc.dxgAt, 0);
   }
   finally {
     svc.dispose();

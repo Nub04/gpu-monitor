@@ -120,8 +120,12 @@ export function procLabel(comm: string, cmdline: string): { name: string; detail
   return c ? label(c, cmdline.replace(UNSAFE_CHARS, ' ').slice(0, 240)) : null;
 }
 
-/** Interpreter options after which the program's code itself follows, not a file. */
-const INLINE_CODE = /^(-c|-e|-p|--eval|--print)(=|$)/;
+/**
+ * Interpreter options after which the program's code itself follows, not a file: -c, -e,
+ * -p, alone or among other one-letter options (bash -lc, node -pe, python3 -uc), and
+ * --eval or --print.
+ */
+const INLINE_CODE = /^(--eval|--print)(=|$)|^-[A-Za-z]*[cep][A-Za-z]*$/;
 /** A detail shown for a script: a file name, without spaces, quotes, = or the like. It is cut at 60. */
 const FILE_NAME = /^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]{0,254}$/;
 /** A module run with -m, such as http.server. */
@@ -326,7 +330,9 @@ export const FD_LIST_MAX = 4096;
  * setImmediate between them; a slice ends after the read that passes sliceMs, so it can
  * run a little longer (3.6 ms at most in bench/poll-cost.js with 1112 processes). An fd
  * folder of up to FD_LIST_MAX entries is listed in one call; a larger one is read entry
- * by entry, with the slice check every 32 entries. Nothing is kept between scans; the
+ * by entry, with the slice check every 32 entries. The count is the folder's size, which
+ * Linux gives from 6.2 on; an older kernel gives 0, and there every fd folder is listed in
+ * one call, however large. Nothing is kept between scans; the
  * caller keeps the rows it shows.
  */
 export class DxgScanner {
