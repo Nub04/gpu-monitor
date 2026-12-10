@@ -785,6 +785,20 @@ test("End refuses the VS Code server's processes in a window connected to WSL", 
     }
     // Any other program goes on to the next check.
     assert.match(await end(BASE + 2, '/usr/local/bin/ollama'), /cannot end .*paused/);
+    // Any VS Code server's node, also another window's, also as a WSL row in a Windows window.
+    for (const file of ['/home/u/.vscode-server/bin/0123abcd/node', '/home/u/.vscode-server-insiders/bin/0123abcd/node',
+      '/home/u/.vscode/cli/servers/Stable-0123abcd/server/node', '/root/.vscode-server/cli/servers/Stable-0123abcd/server/node']) {
+      assert.match(await end(BASE + 3, file), /will not end .*a VS Code server/, file);
+    }
+    for (const file of ['/usr/bin/node', '/home/u/.vscode-server/extensions/x/bin/server', '/home/u/vscode-server/node']) {
+      assert.match(await end(BASE + 3, file), /cannot end .*paused/, file);
+    }
+    svc.publish({ ts: Date.now(), platform: 'windows', adapters: [], processes: [{ pid: 900, name: 'vmwp', title: 'vmwp', start: '1', util: 1, memMB: 1,
+      children: [{ pid: BASE + 4, name: 'node', title: 'node', distro: 'Test', path: '/home/u/.vscode-server/bin/0123abcd/node', start: '2', util: null, memMB: null }] }] });
+    r.vscode.messages.length = 0;
+    panel.receive({ type: 'kill', pid: BASE + 4, distro: 'Test' });
+    await sleep(50);
+    assert.match(r.vscode.messages.map(m => m.text).join('\n'), /will not end .*a VS Code server/);
   }
   finally {
     r.ext.deactivate();
