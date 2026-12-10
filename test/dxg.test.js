@@ -368,7 +368,8 @@ test('names with control characters and very long names follow the rules of the 
     assert.ok(!/[\u0000-\u001f]/.test(JSON.stringify(rows.map(r => [r.name, r.detail]))), 'a control character got through');
     // The name is cut at 64 characters, the detail at 60, and no further argument is shown.
     assert.equal(rows[1].name, 'x'.repeat(64));
-    assert.ok(rows[1].detail.length <= 60, rows[1].detail);
+    // The script's name was cut with the command line, so it has no extension left: no detail.
+    assert.equal(rows[1].detail, null);
     assert.ok(!rows.some(r => /hunter2|forged/.test(`${r.name} ${r.detail}`)));
     // The same answer as a wsl.exe row with the same comm and command line.
     const viaShell = w.parse(`P\t${BASE + 2}\t1000\t${long.slice(0, 64)}\t/usr/bin/python3 /srv/${long}.py --password=hunter2`)[0];
@@ -827,13 +828,31 @@ test('names, details and paths carry no controls, separators or direction marks,
   assert.equal(detail('python3', '-uc', 'import os'), null);
   assert.equal(detail('sh', '-ec', 'run'), null);
   assert.equal(detail('python3', '-u', 'train.py'), 'train.py');
+  // An interpreter's detail is a script file name with an extension, or a module after
+  // -m: never code given after -E or -r, and never an option's argument.
+  assert.equal(detail('perl', '-E', 'say 1'), null);
+  assert.equal(detail('perl', '-E', 'print'), null);
+  assert.equal(detail('perl', '-lE', 'x.pl'), null);
+  assert.equal(detail('php', '-r', 'echo 1;'), null);
+  assert.equal(detail('php', '-r', 'phpinfo'), null);
+  assert.equal(detail('julia', '-E', '1.5'), null);
+  assert.equal(detail('julia', '-E', 'x.y'), null);
+  assert.equal(detail('python3', '-W', 'ignore', 'app.py'), 'app.py');
+  assert.equal(detail('node', '-r', 'dotenv/config', 'server.js'), 'server.js');
+  assert.equal(detail('perl', '-w', 'run.pl', '--key', 'secret'), 'run.pl');
+  assert.equal(detail('bash', 'myscript'), null);
+  assert.equal(detail('node', 'server'), null);
+  assert.equal(detail('python3', '-W', 'ignore'), null);
+  // Other programs keep their leading sub-command.
+  assert.equal(procLabel('ollama', 'ollama\0serve').detail, 'serve');
   // A detail is a file or module name, or nothing.
   assert.equal(detail('python3', '-u', '/srv/app/train.py', '--key=k'), 'train.py');
   assert.equal(detail('python3', '-m', 'http.server', '8000'), '-m http.server');
   assert.equal(detail('python3', '-m', 'os;x'), null);
   assert.equal(detail('ruby', 'key=secret'), null);
-  // The direction mark becomes a space first, so only the harmless part before it is left.
-  assert.equal(detail('python3', '/srv/a\u202egpj.py'), 'a');
+  // The direction mark becomes a space first; "a" has no extension, so the next word,
+  // shown as it is stored, without the mark that reversed it, is the detail.
+  assert.equal(detail('python3', '/srv/a\u202egpj.py'), 'gpj.py');
 });
 
 test('the dashboard\'s row title and the End dialog show a path or name without those characters', { skip: !LINUX && 'reads /proc' }, async () => {

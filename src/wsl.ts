@@ -126,8 +126,16 @@ export function procLabel(comm: string, cmdline: string): { name: string; detail
  * --eval or --print.
  */
 const INLINE_CODE = /^(--eval|--print)(=|$)|^-[A-Za-z]*[cep][A-Za-z]*$/;
-/** A detail shown for a script: a file name, without spaces, quotes, = or the like. It is cut at 60. */
-const FILE_NAME = /^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]{0,254}$/;
+/**
+ * Options whose next argument is code or a library rather than the script: -E (perl,
+ * julia) and -r (php's code, node's and ruby's library), alone or ending a cluster.
+ */
+const CODE_ARG = /^-[A-Za-z]*[Er]$/;
+/**
+ * A detail shown for an interpreter: a script file name with an extension (train.py,
+ * app.js, run.pl), without spaces, quotes, = or the like. It is cut at 60.
+ */
+const SCRIPT_NAME = /^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]{0,200}\.[A-Za-z][A-Za-z0-9]{0,9}$/;
 /** A module run with -m, such as http.server. */
 const MODULE_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,254}$/;
 
@@ -137,19 +145,29 @@ function label(comm: string, cmd: string): { name: string; detail: string | null
   const exe = argv.length ? base(argv[0]) : comm;
   const key = exe.replace(/\d+(\.\d+)*$/, '');
   if (INTERPRETERS.has(exe) || INTERPRETERS.has(key)) {
+    // Only a script file name with an extension, or a module after -m. Code given on the
+    // command line can hold anything, keys included, and an option's argument is not the
+    // program, so neither is shown; without a script name there is no detail.
     for (let i = 1; i < argv.length; i++) {
-      // Code given on the command line can hold anything, keys included: no detail.
       if (INLINE_CODE.test(argv[i])) {
         return { name: comm || exe, detail: null };
       }
-      if (argv[i] === '-m' && argv[i + 1]) {
-        return { name: comm || exe, detail: MODULE_NAME.test(argv[i + 1]) ? `-m ${argv[i + 1]}`.slice(0, 60) : null };
+      if (argv[i] === '-m') {
+        const mod = argv[i + 1];
+        return { name: comm || exe, detail: mod && MODULE_NAME.test(mod) ? `-m ${mod}`.slice(0, 60) : null };
+      }
+      if (CODE_ARG.test(argv[i])) {
+        i++;
+        continue;
       }
       if (!argv[i].startsWith('-')) {
         const file = base(argv[i]);
-        return { name: comm || exe, detail: FILE_NAME.test(file) ? file.slice(0, 60) : null };
+        if (SCRIPT_NAME.test(file)) {
+          return { name: comm || exe, detail: file.slice(0, 60) };
+        }
       }
     }
+    return { name: comm || exe, detail: null };
   }
   // Other programs: only a leading sub-command such as "serve". Full argument lists can
   // hold tokens and paths, so they are not shown.
