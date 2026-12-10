@@ -363,7 +363,8 @@ export class GpuService implements vscode.Disposable {
   private readonly dxg = new DxgScanner();
   /**
    * The /dev/dxg rows of the table and when they were read. They are read at every
-   * second refresh of the list (every 10 s), so a program shows up within two, and the
+   * second refresh of the list (at most every 10 s; every 12 s with a sample every 2 s),
+   * so a program shows up within two, and the
    * refresh in between keeps these. Let go with the rest of the list.
    */
   private dxgRows: ProcessRow[] = [];
