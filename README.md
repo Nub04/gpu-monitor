@@ -87,17 +87,27 @@ Both were already small next to reading the collector's JSON line (about 11 µs 
 
 ### The WSL process list (0.4.0)
 
-The `/proc` scan behind the process table in a window connected to WSL was measured with `bench/poll-cost.js` on WSL2 with Node 26.12.1, reading the real `/proc`, 1000 scans in a row. For the larger counts the bench first started that many `sleep` processes of the same user, and ended them afterwards.
+The `/proc` scan behind the process table in a window connected to WSL was measured with `bench/poll-cost.js` (`node --expose-gc bench/poll-cost.js out scan 1000 <sleepers>`) on WSL2 with Node 26.12.1, reading the real `/proc`, 1000 scans in a row, once for each row below. For the larger counts the bench first started that many `sleep` processes of the same user, and ended them afterwards.
 
-| Processes (of this user) | CPU per scan, median | CPU per scan, 95th percentile | Longest time the extension host was held |
-|---|---|---|---|
-| 123 (85) | 4.0 ms | 6.5 ms | 2.6 ms |
-| 427 (387) | 6.8 ms | 10.3 ms | 2.7 ms |
-| 1107 (1069) | 12.2 ms | 15.2 ms | 3.4 ms |
+| Processes (of this user) | CPU per scan, median | CPU per scan, 95th percentile | Longest time the extension host was held | Resident set |
+|---|---|---|---|---|
+| 112 (74) | 2.4 ms | 4.0 ms | 2.6 ms | 59 to 62 MB |
+| 412 (374) | 4.2 ms | 6.8 ms | 2.7 ms | 62 to 67 MB |
+| 1112 (1074) | 10.1 ms | 14.3 ms | 3.6 ms | 67 to 74 MB |
 
-The wall time of a scan was within 0.1 ms of its CPU time. Over the 1000 scans, heap used after garbage collection stayed within 0.1 MB, and the resident set settled early in the run (59 to 61 MB at 123 processes) and then stayed flat. The scan uses synchronous reads in slices of at most 2 ms, with a `setImmediate` between them. The same walk written with `fs.promises`, 16 processes at a time, took about 9 times the CPU (21.3 ms against 2.4 ms per scan, with 107 processes). Listing each `fd` folder with `fs.opendirSync` made V8 grow its young generation to about 54 MB over 1500 scans in a row (resident set 125 MB against 63 MB), so the folder is read with `fs.readdirSync`.
+The wall time of a scan was within 0.1 ms of its CPU time. Over the 1000 scans, heap used after garbage collection stayed within 0.1 MB, and the resident set grew in the first third of the run and then stayed flat. The scan uses synchronous reads in slices of about 2 ms, with a `setImmediate` between them; a slice ends after the read that passes 2 ms, so it can run a little longer, as the table shows. The same walk written with `fs.promises`, 16 processes at a time, took about 9 times the CPU (21.3 ms against 2.4 ms per scan, with 107 processes). Listing every `fd` folder with `fs.opendirSync` made V8 grow its young generation to about 54 MB over 1500 scans in a row (resident set 125 MB against 63 MB), so a folder of up to 4,096 open files is listed with one `fs.readdirSync` call.
 
-With the dashboard open (`npm run bench -- out dashboard 30`, three runs each before and after, the tests' stand-in for nvidia-smi), the extension's CPU went from 37 to 47 ms per minute to 73 to 80 ms per minute, and it still started 10 processes per minute. With only the status bar (`focused`) nothing is scanned: 25 to 30 ms per minute before and after, and no process started.
+A process with more open files is read entry by entry with `fs.opendirSync`, checking the slice every 32 entries; its count comes from the size of its `fd` folder (Linux 6.2 and later; on older kernels, which give 0, the folder is listed in one call). One synthetic process holding N open files, on the same machine (`node --expose-gc`, 10 scans each, 3 at a million), listed in one call before and entry by entry now:
+
+| Open files of one process | Longest hold, one call | Longest hold, entry by entry | CPU per scan, one call | CPU per scan, entry by entry | Resident set, entry by entry |
+|---|---|---|---|---|---|
+| 10,000 | 11 ms | 4.5 ms | 10.3 ms | 22 ms | 60 MB |
+| 100,000 | 95 ms | 4.5 ms | 64 ms | 164 ms | 62 MB |
+| 1,000,000 | 796 ms | 3.5 ms | 662 ms | 1761 ms | 65 MB |
+
+Reading entry by entry costs about 2.5 times the CPU, and in these runs it held the extension host for 4.5 ms at most; such a process is read to its end only when none of its files before the GPU's is `/dev/dxg`.
+
+With the dashboard open (`node bench/poll-cost.js <out> dashboard 30`, three runs each without this scan and with it, on the same machine and Node, the tests' stand-in for nvidia-smi), the extension's CPU went from 37 to 45 ms per minute to 71 to 76 ms per minute, so +26 to +39 ms per minute, and it still started 10 processes per minute. With only the status bar (`focused`) nothing is scanned: 26 to 29 ms per minute, and no process started.
 
 ### Memory over a long day (0.4.0)
 

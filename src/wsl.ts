@@ -322,9 +322,12 @@ export const FD_LIST_MAX = 4096;
  * any error, such as a process that exits during the walk. Kernel threads have no open
  * files, so they end with one empty directory read (and as the user they are not even
  * readable). Only for the processes found are comm, cmdline (its first 1 KB), stat and
- * the exe link read. Reads are synchronous, in slices of at most sliceMs with a
- * setImmediate between them, so the extension host is never held for longer. Nothing is
- * kept between scans; the caller keeps the rows it shows.
+ * the exe link read. Reads are synchronous, in slices of about sliceMs with a
+ * setImmediate between them; a slice ends after the read that passes sliceMs, so it can
+ * run a little longer (3.6 ms at most in bench/poll-cost.js with 1112 processes). An fd
+ * folder of up to FD_LIST_MAX entries is listed in one call; a larger one is read entry
+ * by entry, with the slice check every 32 entries. Nothing is kept between scans; the
+ * caller keeps the rows it shows.
  */
 export class DxgScanner {
   /** Where /proc is mounted. A field, so that tests can use a fake one. */
