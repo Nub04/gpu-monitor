@@ -251,15 +251,16 @@ function isAncestor(pid: number): boolean {
 }
 
 /**
- * A VS Code server's node: a program named node under a .vscode-server folder (any
- * flavour, such as .vscode-server-insiders) or under cli/servers/<name>/server, where the
- * VS Code CLI keeps the servers it starts. Exported for the tests.
+ * A VS Code server's node, or that of an editor built on VS Code: a program named node
+ * under a .<name>-server folder (.vscode-server, .vscode-server-insiders, .cursor-server,
+ * .windsurf-server and the like) or under cli/servers/<name>/server, where the VS Code
+ * CLI keeps the servers it starts. Exported for the tests.
  */
 export function isVsCodeServerNode(file: unknown): boolean {
   if (typeof file !== 'string' || !/(^|\/)node$/.test(file)) {
     return false;
   }
-  return /(^|\/)\.vscode-server[^/]*\//.test(file) || /(^|\/)cli\/servers\/[^/]+\/server\//.test(file);
+  return /(^|\/)\.[A-Za-z0-9_-]+-server[^/]*\//.test(file) || /(^|\/)cli\/servers\/[^/]+\/server\//.test(file);
 }
 
 function sameFile(a: unknown, b: string): boolean {
@@ -293,7 +294,7 @@ async function endProcess(msg: any): Promise<void> {
   // Any VS Code server's node, also one of another window or another distribution: ending
   // it would close those windows' connection.
   if (isVsCodeServerNode(p.path)) {
-    vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: it is a VS Code server.`);
+    vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: it is a VS Code server, or that of an editor built on VS Code.`);
     return;
   }
   const stale = staleReason();

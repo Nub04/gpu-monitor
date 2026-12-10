@@ -793,10 +793,13 @@ test("End refuses the VS Code server's processes in a window connected to WSL", 
     assert.match(await end(BASE + 2, '/usr/local/bin/ollama'), /cannot end .*paused/);
     // Any VS Code server's node, also another window's.
     for (const file of ['/home/u/.vscode-server/bin/0123abcd/node', '/home/u/.vscode-server-insiders/bin/0123abcd/node',
-      '/home/u/.vscode/cli/servers/Stable-0123abcd/server/node', '/root/.vscode-server/cli/servers/Stable-0123abcd/server/node']) {
+      '/home/u/.vscode/cli/servers/Stable-0123abcd/server/node', '/root/.vscode-server/cli/servers/Stable-0123abcd/server/node',
+      // Other editors built on VS Code keep their servers in .<name>-server folders.
+      '/home/u/.cursor-server/bin/0123abcd/node', '/home/u/.windsurf-server/bin/0123abcd/node', '/home/u/.vscodium-server/bin/0123abcd/node']) {
       assert.match(await end(BASE + 3, file), /will not end .*a VS Code server/, file);
     }
-    for (const file of ['/usr/bin/node', '/home/u/.vscode-server/extensions/x/bin/server', '/home/u/vscode-server/node']) {
+    for (const file of ['/usr/bin/node', '/home/u/.vscode-server/extensions/x/bin/server', '/home/u/vscode-server/node',
+      '/home/u/.cursor-server/bin/0123abcd/node-helper', '/home/u/.server/bin/node']) {
       assert.match(await end(BASE + 3, file), /cannot end .*paused/, file);
     }
 
