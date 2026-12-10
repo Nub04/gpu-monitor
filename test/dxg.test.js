@@ -763,7 +763,7 @@ test('a sample while a scan is still running does not start another one', { skip
 
 // ---------------------------------------------------------------- End
 
-test("End refuses the VS Code server's processes in a window connected to WSL", { skip: !LINUX && 'reads /proc' }, async () => {
+test("End refuses the VS Code server's node processes when the extension runs inside WSL", { skip: !LINUX && 'reads /proc' }, async () => {
   const r = extension();
   // Paused by hand, so nothing can be ended: the message says which check refused.
   r.vscode.config.set('statusBar.enabled', false);
