@@ -1100,6 +1100,9 @@ async function footprint(work) {
   const smi = load.fakeSmi();
   smi.apps(appRows(40));
   const vscode = stub.install();
+  // As in the tests: the WSL /proc scan looks for a device that does not exist, so the
+  // footprint does not depend on the programs running on this machine.
+  require(path.join(OUT, 'wsl.js')).DXG_DEFAULTS.dev = path.join(work, 'no-such-device');
   // Heap used after GC, and the part of it in old space (objects and V8 metadata) rather than
   // compiled code and bytecode.
   const heap = async () => {

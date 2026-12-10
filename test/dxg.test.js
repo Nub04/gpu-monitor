@@ -303,18 +303,21 @@ test('a second scan while one runs is skipped, and a scan aborted midway returns
 test('the scan never holds the event loop much longer than its slice', { skip: NO_LINKS }, async () => {
   const procs = {};
   for (let k = 1; k <= 150; k++) {
-    procs[BASE + k] = { comm: `p${k}`, fds: k === 150 ? [...filler(2000), DEV] : filler(30) };
+    // 149 has 2000 files and no /dev/dxg, so all its links are read whatever the order.
+    procs[BASE + k] = { comm: `p${k}`, fds: k === 150 ? [...filler(2000), DEV] : k === 149 ? filler(2000) : filler(30) };
   }
   const root = fakeProc(procs);
-  try {
-    const s = scanner(root, { sliceMs: 2 });
+  /** Scans once; returns the rows, the turns other code got meanwhile, and the longest gap. */
+  const measured = async (s) => {
     let longest = 0;
+    let turns = 0;
     let last = performance.now();
     let on = true;
     const tick = () => {
       const now = performance.now();
       longest = Math.max(longest, now - last);
       last = now;
+      turns++;
       if (on) {
         setImmediate(tick);
       }
@@ -322,10 +325,19 @@ test('the scan never holds the event loop much longer than its slice', { skip: N
     setImmediate(tick);
     const rows = await s.scan();
     on = false;
-    assert.deepEqual(rows.map(r => r.pid), [BASE + 150]);
-    // A slice ends at the first check after 2 ms; checks come after each process and
-    // every 32 links. Generous for a loaded test machine.
-    assert.ok(longest < 25, `longest slice ${longest.toFixed(1)} ms`);
+    return { rows, turns, longest };
+  };
+  try {
+    // Checks come before each process and every 32 links. With a slice of 0 ms each
+    // check yields, so other code gets a turn at least that often: counted, not timed.
+    const every = await measured(scanner(root, { sliceMs: 0 }));
+    assert.deepEqual(every.rows.map(r => r.pid), [BASE + 150]);
+    // 150 processes, plus 62 checks in the list of 2000 links of process 149.
+    assert.ok(every.turns >= 150 + 62, `${every.turns} turns`);
+    // With the real slice of 2 ms, a loose bound in time, far above a slice and a GC pause.
+    const real = await measured(scanner(root, { sliceMs: 2 }));
+    assert.deepEqual(real.rows.map(r => r.pid), [BASE + 150]);
+    assert.ok(real.longest < 250, `longest slice ${real.longest.toFixed(1)} ms`);
   }
   finally {
     remove(root);
@@ -492,6 +504,45 @@ test('/proc is walked at every second refresh of the list, and the refresh betwe
     svc.dxgAt -= 10000;
     await svc.pollNow(svc.epoch);
     assert.equal(scans, 2);
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
+
+test('a window in the background scans only while its dashboard is visible, as the rest of the list is read', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  smi.apps([]);
+  const root = fakeProc({ [BASE + 2]: { comm: 'ollama', fds: [DEV] } });
+  const { svc } = make(root, { pollIntervalMs: 60000, unfocusedPollIntervalMs: 60000 });
+  let scans = 0;
+  const scan = svc.dxg.scan.bind(svc.dxg);
+  svc.dxg.scan = (...a) => {
+    scans++;
+    return scan(...a);
+  };
+  const refresh = async () => {
+    svc.procsAt = 0;
+    svc.dxgAt -= 10000;
+    await svc.pollNow(svc.epoch);
+  };
+  try {
+    svc.start();
+    await until(() => svc.lastSnapshot?.adapters.length, 4000);
+    // Unfocused, with the dashboard visible on another monitor, say: the table stays live.
+    svc.setMode('slow');
+    svc.setWatched(true);
+    svc.setProcessDetail(true, true);
+    await until(() => svc.procs.length === 1, 4000);
+    const n = scans;
+    await refresh();
+    assert.equal(scans, n + 1, 'no scan with the dashboard visible in a background window');
+    // Unfocused with the dashboard in a background tab: no scan, no rows.
+    svc.setWatched(false);
+    svc.setProcessDetail(true, false);
+    await refresh();
+    assert.equal(scans, n + 1, 'scanned with the dashboard hidden in a background window');
+    assert.equal(svc.procs.length + svc.dxgRows.length, 0);
   }
   finally {
     svc.dispose();
