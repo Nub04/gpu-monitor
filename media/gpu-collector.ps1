@@ -149,14 +149,21 @@ $script:DxgiAddTypeErr = $null
 # and the battery reading altogether.
 try { Add-Type -TypeDefinition $DxgiSrc -IgnoreWarnings -ErrorAction Stop } catch { $script:DxgiAddTypeErr = $_.Exception.Message }
 
+# A LUID held as one 64-bit number (LowPart in the low half, HighPart in the high half)
+# as 'high_low' in hex, as Get-CanonLuid spells the counters' LUIDs. Both halves are
+# masked with the Int64 0xFFFFFFFFL: 0xFFFFFFFF alone is the Int32 -1 in PowerShell and
+# masks nothing, and a HighPart of 0x80000000 or more makes the number negative.
+function Format-Luid {
+    param([long]$Luid)
+    return ('{0:x}_{1:x}' -f [uint64](($Luid -shr 32) -band 0xFFFFFFFFL), [uint64]($Luid -band 0xFFFFFFFFL))
+}
+
 $DxgiAdapters = @()
 if (-not $NoDxgi) { try {
     foreach ($row in [DxgiEnum]::GetAdapters()) {
         $flags = [uint32]$row[5]
         if ($flags -band 2) { continue } # DXGI_ADAPTER_FLAG_SOFTWARE
         $luid = [long]$row[4]
-        $high = [uint64](($luid -shr 32) -band 0xFFFFFFFF)
-        $low  = [uint64]($luid -band 0xFFFFFFFF)
         $vid  = [uint32]$row[1]
         $vendor = 'other'
         if ($vid -eq 0x10DE) { $vendor = 'nvidia' }
@@ -169,7 +176,7 @@ if (-not $NoDxgi) { try {
             # DXGI's shared-system-memory budget: for an integrated GPU this IS
             # its usable memory, so the dashboard can draw a meaningful bar.
             sharedMB = [math]::Round([long]$row[3] / 1MB, 0)
-            luidKey  = ('{0:x}_{1:x}' -f $high, $low)
+            luidKey  = Format-Luid $luid
         }
     }
 } catch { $script:DxgiEnumErr = $_.Exception.Message } }
@@ -239,8 +246,7 @@ function Select-RegistryAdapters {
         }
         $l = [int64]$p.AdapterLuid
         $out += [pscustomobject]@{
-            # 0xFFFFFFFF would be the Int32 -1 in PowerShell, so the mask is written as Int64.
-            luid = ('{0:x}_{1:x}' -f [uint64]($l -shr 32), [uint64]($l -band [int64]4294967295))
+            luid = Format-Luid $l
             pair = ('{0:x4}:{1:x4}' -f [int64]$p.VendorId, [int64]$p.DeviceId)
         }
     }

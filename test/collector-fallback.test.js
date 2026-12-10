@@ -56,6 +56,9 @@ foreach ($c in $list) {
         if ($c.kind -eq 'note') {
             $r.note = Get-DxgiNote -Skipped ([bool]$c.skipped) -AddTypeErr ([string]$c.addType) -EnumErr ([string]$c.enum)
         }
+        elseif ($c.kind -eq 'luid') {
+            $r.luids = @(foreach ($v in @($c.values)) { [ordered]@{ dxgi = (Format-Luid ([long]::Parse($v.n))); counters = (Get-CanonLuid $v.text) } })
+        }
         elseif ($c.kind -eq 'registry') {
             $r.registry = @(Select-RegistryAdapters -LastSeen $c.lastSeen -Keys @($c.keys))
         }
@@ -141,6 +144,14 @@ const CASES = [
   { name: 'note-error', kind: 'note', addType: 'c:\\Users\\someone\\AppData\\Local\\Temp\\abc.cs(1) : error CS0001\r\n\u0007second line\u2028third' },
   { name: 'note-long', kind: 'note', enum: 'x'.repeat(400) },
   { name: 'note-skip', kind: 'note', skipped: true, addType: 'ignored' },
+  // LUIDs as DXGI gives them (one 64-bit number, as a decimal string) and as the counters
+  // spell them: HighPart 1, a LowPart of 0x80000000 or more, a HighPart of 0x80000000 or more.
+  { name: 'luid', kind: 'luid', values: [
+    { n: '4294971956', text: '0x00000001_0x00001234' },
+    { n: '2147488308', text: '0x00000000_0x80001234' },
+    { n: '-9223372036854775807', text: '0x80000000_0x00000001' },
+    { n: '-1', text: '0xFFFFFFFF_0xFFFFFFFF' },
+  ] },
   { name: 'registry', kind: 'registry', lastSeen: 500, keys: [
     { AdapterLuid: 0x1002b, VendorId: 0x10de, DeviceId: 0x1234, AdapterType: 0x2313, LastSeen: 500 },
     { AdapterLuid: 0, VendorId: 0x10de, DeviceId: 0x1234, AdapterType: 0x2313, LastSeen: 400 },
@@ -262,6 +273,14 @@ test('nvidia-smi rows go to the GPU of that name, never to a GPU whose name is c
 test('a GPU whose name matches no nvidia-smi row gets none, unless it is the only one left with the only row left', { skip: SKIP }, () => {
   assert.deepStrictEqual(view(get('no-name-match')), [['NVIDIA Test A', null, null, null], ['NVIDIA Test B', null, null, null]]);
   assert.deepStrictEqual(view(get('one-blind')), [['NVIDIA Test A', 33, 2000, null]]);
+});
+
+test('a LUID is spelled as the counters spell it, whatever its HighPart', { skip: SKIP }, () => {
+  const l = get('luid').luids;
+  assert.deepStrictEqual(l.map(x => x.dxgi), ['1_1234', '0_80001234', '80000000_1', 'ffffffff_ffffffff']);
+  for (const x of l) {
+    assert.equal(x.dxgi, x.counters);
+  }
 });
 
 test('process rows name no adapter', { skip: SKIP }, () => {
