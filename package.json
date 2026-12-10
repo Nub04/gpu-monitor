@@ -62,6 +62,7 @@
 					"type": "number",
 					"default": 2000,
 					"minimum": 500,
+					"maximum": 600000,
 					"description": "Sampling interval while this window is focused (milliseconds).",
 					"scope": "application"
 				},
@@ -69,6 +70,7 @@
 					"type": "number",
 					"default": 30000,
 					"minimum": 500,
+					"maximum": 600000,
 					"description": "Sampling interval while this window is in the background and the dashboard is not visible (milliseconds). Set it equal to pollIntervalMs to turn background throttling off.",
 					"scope": "application"
 				},
