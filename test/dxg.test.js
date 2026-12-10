@@ -131,6 +131,41 @@ test('the walk stops at the first /dev/dxg link and reads nothing else of proces
   }
 });
 
+/** Make the first readlink in dir/fd fail with code; the others read as usual. */
+function failFirstLink(dir, code) {
+  const orig = fs.readlinkSync;
+  let failed = false;
+  fs.readlinkSync = function (p, ...rest) {
+    if (!failed && String(p).startsWith(dir + '/fd/')) {
+      failed = true;
+      throw Object.assign(new Error(`${code}: ${p}`), { code });
+    }
+    return orig.call(this, p, ...rest);
+  };
+  return () => { fs.readlinkSync = orig; };
+}
+
+test('a file closed between the list and its link is passed over; any other failed link ends the process', { skip: NO_LINKS }, async () => {
+  // Two links to the device, so the one read second is found if the walk goes on.
+  const root = fakeProc({ [BASE + 1]: { comm: 'holder', start: 77, fds: [DEV, DEV] } });
+  try {
+    for (const [code, listed] of [['ENOENT', true], ['EINVAL', false], ['EACCES', false]]) {
+      const undo = failFirstLink(`${root}/${BASE + 1}`, code);
+      let rows;
+      try {
+        rows = await scanner(root).scan();
+      }
+      finally {
+        undo();
+      }
+      assert.deepEqual(rows.map(r => r.pid), listed ? [BASE + 1] : [], code);
+    }
+  }
+  finally {
+    remove(root);
+  }
+});
+
 test('a process whose files may not be read ends at once, and the others are still found', { skip: (NO_LINKS || (process.getuid?.() === 0 && 'root reads every directory')) }, async () => {
   const root = fakeProc({
     [BASE + 1]: { comm: 'theirs', fds: [DEV], unreadable: true },

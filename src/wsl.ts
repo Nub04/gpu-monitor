@@ -439,7 +439,12 @@ export class DxgScanner {
         try {
           link = fs.readlinkSync(`${dir}/fd/${fds[k]}`);
         }
-        catch {
+        catch (e: any) {
+          // ENOENT: this file was closed after the list was read; the others may still
+          // be open. Any other error (the process is gone or may not be read) ends it.
+          if (e?.code === 'ENOENT') {
+            continue;
+          }
           break;
         }
         if (link === this.dev) {
