@@ -265,7 +265,8 @@ function Select-RegistryAdapters {
 #  - it is the only controller, the counters report exactly one LUID, no soft registry
 #    adapter has that LUID, and the registry does not give it to an adapter of another
 #    pair. A controller without a PCI pair (an ACPI GPU, as on Arm) cannot be compared
-#    with the registry's pairs, and is tied unless the LUID is a soft adapter's.
+#    with the registry's pairs: it is tied only when the registry lists that LUID for an
+#    adapter that is not soft.
 # Every adapter is usually phys_0 in the counter names, so the phys number says nothing
 # about which controller is which. A controller without a certain tie shows its load
 # and memory as not available, never another GPU's.
@@ -293,7 +294,8 @@ function Get-FallbackTies {
         $only = @($Active.Keys)[0]
         $other = @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.soft })
         if ($pairs[0]) { $other += @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.pair -ne $pairs[0] }) }
-        if ($other.Count -eq 0) { $ties[0] = $only }
+        $listed = @(@($Registry) | Where-Object { $_.luid -eq $only -and -not $_.soft })
+        if ($other.Count -eq 0 -and ($pairs[0] -or $listed.Count -gt 0)) { $ties[0] = $only }
     }
     return ,$ties
 }

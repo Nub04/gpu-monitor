@@ -147,6 +147,12 @@ const CASES = [
   { name: 'one-of-two', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), eng(L.basic, '3D', 1)] },
   { name: 'one-acpi', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
     registry: [{ luid: KEY.igpu, pair: '54534554:0001' }], samples: [eng(L.igpu, '3D', 9)] },
+  // Without a PCI pair, the counters' LUID must be listed in the registry: not when the
+  // registry lists nothing, nor when it lists only another LUID.
+  { name: 'one-acpi-noreg', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
+    registry: [], samples: [eng(L.igpu, '3D', 9)] },
+  { name: 'one-acpi-other', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
+    registry: [{ luid: KEY.nv, pair: '54534554:0001' }], samples: [eng(L.igpu, '3D', 9)] },
   // The only LUID the counters name is a software adapter's: no tie, pair or not.
   { name: 'x-one-nopair-software', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
     registry: [{ luid: KEY.basic, pair: '1414:008c', soft: true }], samples: [eng(L.basic, '3D', 4)] },
@@ -247,6 +253,9 @@ test('one controller is tied to the only LUID the counters report, and to no oth
   assert.deepStrictEqual(view(get('one-not-its-own')), [['Intel Test Graphics', null, null, null]]);
   // A GPU without a PCI vendor and device pair cannot be compared with the registry.
   assert.deepStrictEqual(view(get('one-acpi')), [['Arm Test GPU', 9, null, null]]);
+  // It is tied only when the registry lists the counters' LUID (and not as a soft adapter).
+  assert.deepStrictEqual(view(get('one-acpi-noreg')), [['Arm Test GPU', null, null, null]]);
+  assert.deepStrictEqual(view(get('one-acpi-other')), [['Arm Test GPU', null, null, null]]);
   assert.deepStrictEqual(view(get('x-one-nopair-software')), [['Arm Test GPU', null, null, null]]);
 });
 
