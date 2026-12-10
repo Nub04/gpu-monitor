@@ -601,7 +601,8 @@ export const DXG_DEFAULTS = { root: '/proc', dev: '/dev/dxg' };
 /**
  * Name and detail for the Linux process pid, from its comm and the first 1 KB of its
  * cmdline under root, by procLabel's rules. Used for the rows the /proc scan finds and
- * for the ones nvidia-smi lists, so a row reads the same whichever source found it. null
+ * for the detail of the ones nvidia-smi lists, so a detail is the same whichever source
+ * found the row. null
  * when they cannot be read (another user's process, or one that is gone) or give no name.
  */
 export function readProcLabel(pid: number, root = '/proc'): { name: string; detail: string | null } | null {

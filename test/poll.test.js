@@ -343,7 +343,7 @@ test('nvidia-smi rows take their name and detail by the same rule as the /proc r
   // test holds, so none outlives the test.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-label-'));
   fs.symlinkSync('/bin/sh', path.join(dir, 'python3'));
-  const marked = 'run‮txt.py';
+  const marked = 'run\u202etxt.py';
   for (const f of ['secret_token', marked]) {
     fs.writeFileSync(path.join(dir, f), 'read x\n');
   }
@@ -352,7 +352,8 @@ test('nvidia-smi rows take their name and detail by the same rule as the /proc r
   // A PID no process has (above Linux's highest), so nothing of it can be read from /proc.
   const gone = 99999999;
   const apps = process.env.FAKE_SMI_APPS;
-  smi.apps([`${kids[0].pid}, /usr/bin/python3, 100`, `${kids[1].pid}, /usr/bin/python3, 50`, `${gone}, /opt/py\u0085thon‮, 10`]);
+  // The names nvidia-smi gives: a long one, and one with a direction mark in it.
+  smi.apps([`${kids[0].pid}, /opt/app/my_inference_server, 100`, `${kids[1].pid}, /usr/bin/py\u202ethon3, 50`, `${gone}, /opt/py\u0085thon\u202e, 10`]);
   const { svc, snaps } = make();
   try {
     await until(() => kids.every(k => {
@@ -370,11 +371,16 @@ test('nvidia-smi rows take their name and detail by the same rule as the /proc r
     const last = snaps.filter(has).pop();
     assert.ok(last, 'no snapshot with the three rows');
     const row = (pid) => last.processes.find(p => p.pid === pid);
+    // The name is nvidia-smi's file name, whole: not comm, which Linux cuts at 15
+    // characters and a process can change.
+    assert.equal(row(kids[0].pid).name, 'my_inference_server');
+    assert.equal(row(kids[0].pid).title, 'my_inference_server');
     // Not a script file name: an interpreter's argument may be a key, so no detail, as
     // for a /proc row.
-    assert.equal(row(kids[0].pid).name, 'python3');
     assert.equal(row(kids[0].pid).detail, null);
-    // A direction mark becomes a space, so "run txt.py" is no script name either.
+    // A direction mark becomes a space, in the name and in the argument, so "run txt.py"
+    // is no script name either.
+    assert.equal(row(kids[1].pid).name, 'py thon3');
     assert.equal(row(kids[1].pid).detail, null);
     // Without /proc, the name nvidia-smi gives, without controls or direction marks.
     assert.equal(row(gone).name, 'py thon');
