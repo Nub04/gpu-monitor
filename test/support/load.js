@@ -12,7 +12,14 @@ function fresh() {
       delete require.cache[k];
     }
   }
-  return stub.install();
+  const vscode = stub.install();
+  // The /proc scan for GPU users inside WSL looks for a device that does not exist, so
+  // no test lists the programs of the machine it runs on. Tests of the scan set their own.
+  const wsl = require(path.join(OUT, 'wsl.js'));
+  if (wsl.DXG_DEFAULTS) {
+    wsl.DXG_DEFAULTS.dev = path.join(__dirname, 'no-such-device');
+  }
+  return vscode;
 }
 
 /** The gpuService module, with require('vscode') answered by a new stand-in. */

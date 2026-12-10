@@ -7,9 +7,15 @@
 // in WSL opens). Only running distributions are queried, so WSL is never started,
 // and only while the dashboard is open and the VM is using the GPU.
 
+//
+// Inside WSL (a VS Code window connected to WSL runs the extension there), DxgScanner
+// finds the same processes directly in /proc, since nvidia-smi does not list compute
+// processes in WSL.
+
 import cp = require('child_process');
 import fs = require('fs');
 import path = require('path');
+import { performance } from 'perf_hooks';
 import type { ProcessRow, Snapshot } from './gpuService';
 
 /** A Linux process found inside a distribution. */
@@ -92,6 +98,18 @@ function run(exe: string, args: string[], input: string, timeoutMs: number): Pro
     child.stdin.on('error', () => { });
     child.stdin.end(input ?? '');
   });
+}
+
+/**
+ * Name and detail for a Linux process from its comm and cmdline, with the rules of SCRIPT:
+ * control characters become spaces (a tab or newline must not be able to forge another
+ * row or log line), comm is cut at 64 characters and the command line at 240, and only
+ * label()'s short detail is kept of it. null without a name. Used for the rows read by
+ * wsl.exe and for the ones read from /proc inside WSL, so both follow the same rules.
+ */
+export function procLabel(comm: string, cmdline: string): { name: string; detail: string | null } | null {
+  const c = comm.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 64);
+  return c ? label(c, cmdline.replace(/[\u0000-\u001f]/g, ' ').slice(0, 240)) : null;
 }
 
 function label(comm: string, cmd: string): { name: string; detail: string | null } {
@@ -193,9 +211,8 @@ export class WslResolver {
       const m = ROW.exec(line);
       if (m) {
         const n = parseInt(m[1], 10);
-        const comm = m[3].trim();
-        if (n > 0 && comm) {
-          const l = label(comm, m[4]);
+        const l = procLabel(m[3], m[4]);
+        if (n > 0 && l) {
           procs.set(n, { pid: n, name: l.name, title: l.name, detail: l.detail, memMB: null, start: m[2] || null });
         }
       }
@@ -235,3 +252,230 @@ export class WslResolver {
     });
   }
 }
+
+/**
+ * Start time of a Linux process (field 22 of /proc/<pid>/stat, in clock ticks since
+ * boot), or null. With the PID it names one process: a reused PID has a later start.
+ */
+export function linuxStart(pid: number, root = '/proc'): string | null {
+  try {
+    // The name in field 2 can hold spaces and parentheses, so fields are counted from
+    // the last ')'.
+    const stat = fs.readFileSync(`${root}/${pid | 0}/stat`, 'utf8');
+    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return /^\d+$/.test(f[19] ?? '') ? f[19] : null;
+  }
+  catch {
+    return null;
+  }
+}
+
+/** The first max bytes of a file, so that a command line of megabytes is not read whole. */
+function readHead(file: string, max: number): string {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(max);
+    return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, max, 0));
+  }
+  finally {
+    fs.closeSync(fd);
+  }
+}
+
+const pause = () => new Promise<void>(r => setImmediate(r));
+
+/**
+ * The processes holding /dev/dxg open, read from /proc when the extension itself runs
+ * inside WSL (a VS Code window connected to WSL). nvidia-smi lists no compute processes
+ * there, so without this the process table would stay empty while programs use the GPU.
+ * WSL gives no per-process GPU memory or load, so the rows carry neither.
+ *
+ * Cost: everything runs in the extension host, with no shell and no child process. The
+ * walk reads each PID's fd directory, and the links in it until the first /dev/dxg; a
+ * directory it may not read (another user's process) ends that PID at once, and so does
+ * any error, such as a process that exits during the walk. Kernel threads have no open
+ * files, so they end with one empty directory read (and as the user they are not even
+ * readable). Only for the processes found are comm, cmdline (its first 1 KB), stat and
+ * the exe link read. Reads are synchronous, in slices of at most sliceMs with a
+ * setImmediate between them, so the extension host is never held for longer. Nothing is
+ * kept between scans; the caller keeps the rows it shows.
+ */
+export class DxgScanner {
+  /** Where /proc is mounted. A field, so that tests can use a fake one. */
+  root = DXG_DEFAULTS.root;
+  /** The GPU paravirtualization device. A field, for the same reason. */
+  dev = DXG_DEFAULTS.dev;
+  /** Whether the extension runs inside WSL. Decided at the first scan, unless set. */
+  inside: boolean | undefined;
+  /** 'off' (no scan), 'user' (own processes only) or 'root' (all this process may read). */
+  lookup: 'off' | 'user' | 'root' = 'user';
+  /** The longest the walk holds the event loop before it yields (ms). */
+  sliceMs = 2;
+  /** The effective user ID; tests set another one. */
+  uid: number = typeof process.getuid === 'function' ? process.getuid() : -1;
+  private gen = 0;
+  private running = false;
+
+  /**
+   * Inside WSL: /dev/dxg exists, and the kernel is WSL's ("microsoft" in its release, as
+   * in "<version>-microsoft-standard-WSL2") or WSL set WSL_DISTRO_NAME. A Linux machine with
+   * a /dev/dxg of its own is not taken for WSL without one of those markers.
+   */
+  isInside(): boolean {
+    if (this.inside === undefined) {
+      let release = '';
+      try {
+        release = fs.readFileSync(`${this.root}/sys/kernel/osrelease`, 'utf8');
+      }
+      catch { /* not Linux, or no /proc */ }
+      this.inside = process.platform === 'linux' && fs.existsSync(this.dev)
+        && (/microsoft|wsl/i.test(release) || !!process.env.WSL_DISTRO_NAME);
+    }
+    return this.inside;
+  }
+  /** Whether a scan is running. */
+  get busy(): boolean { return this.running; }
+  /** Stop a running scan at its next slice; it then returns undefined. */
+  abort(): void {
+    this.gen++;
+  }
+  /**
+   * The processes holding /dev/dxg, at most max of them, in PID order. undefined when
+   * nothing was scanned: a scan is already running (the caller skips this one), the
+   * lookup is off, the extension is not inside WSL, or the scan was aborted.
+   */
+  async scan(max = 200): Promise<ProcessRow[] | undefined> {
+    if (this.running || this.lookup === 'off' || !this.isInside()) {
+      return undefined;
+    }
+    this.running = true;
+    const gen = this.gen;
+    try {
+      const found = await this.walk(gen);
+      if (!found) {
+        return undefined;
+      }
+      const rows: ProcessRow[] = [];
+      let t = performance.now();
+      for (const pid of found) {
+        if (rows.length >= max) {
+          break;
+        }
+        if (performance.now() - t >= this.sliceMs) {
+          await pause();
+          if (gen !== this.gen) {
+            return undefined;
+          }
+          t = performance.now();
+        }
+        const row = this.describe(pid);
+        if (row) {
+          rows.push(row);
+        }
+      }
+      return gen === this.gen ? rows : undefined;
+    }
+    finally {
+      this.running = false;
+    }
+  }
+  /** The PIDs whose fd directory holds a link to the device, or undefined when aborted. */
+  private async walk(gen: number): Promise<number[] | undefined> {
+    let names: string[];
+    try {
+      names = fs.readdirSync(this.root);
+    }
+    catch {
+      return [];
+    }
+    // As root, 'user' means root's own processes, which needs the owner of each PID. As
+    // any other user, the fd directories of other users' processes cannot be read anyway.
+    const own = this.lookup === 'user' && this.uid === 0;
+    const found: number[] = [];
+    let t = performance.now();
+    for (const name of names) {
+      if (!/^\d{1,10}$/.test(name)) {
+        continue;
+      }
+      if (performance.now() - t >= this.sliceMs) {
+        await pause();
+        if (gen !== this.gen) {
+          return undefined;
+        }
+        t = performance.now();
+      }
+      const dir = `${this.root}/${name}`;
+      if (own) {
+        try {
+          if (fs.statSync(dir).uid !== this.uid) {
+            continue;
+          }
+        }
+        catch {
+          continue;
+        }
+      }
+      let fds: string[];
+      try {
+        // One call for the whole list. fs.opendirSync would allow stopping partway, but
+        // its directory handles, tracked by the garbage collector, made V8 grow its young
+        // generation to about 50 MB over repeated scans; this list does not.
+        fds = fs.readdirSync(`${dir}/fd`);
+      }
+      catch {
+        // EACCES (another user's process) or ENOENT (gone): this PID ends here.
+        continue;
+      }
+      for (let k = 0; k < fds.length; k++) {
+        // A process with thousands of files yields within its own list too.
+        if ((k & 31) === 31 && performance.now() - t >= this.sliceMs) {
+          await pause();
+          if (gen !== this.gen) {
+            return undefined;
+          }
+          t = performance.now();
+        }
+        let link: string;
+        try {
+          link = fs.readlinkSync(`${dir}/fd/${fds[k]}`);
+        }
+        catch {
+          break;
+        }
+        if (link === this.dev) {
+          found.push(Number(name));
+          break;
+        }
+      }
+    }
+    // /proc lists PIDs in order; another file system may not.
+    return found.sort((a, b) => a - b);
+  }
+  /** A table row for a process found holding the device, or null if it is gone. */
+  private describe(pid: number): ProcessRow | null {
+    const dir = `${this.root}/${pid}`;
+    let label: { name: string; detail: string | null } | null;
+    try {
+      label = procLabel(fs.readFileSync(`${dir}/comm`, 'utf8'), readHead(`${dir}/cmdline`, 1024));
+    }
+    catch {
+      return null;
+    }
+    const start = linuxStart(pid, this.root);
+    if (!label || !start) {
+      return null;
+    }
+    // The program file, which the dashboard compares with VS Code's own before it ends
+    // anything. A file replaced while it runs (an updated VS Code server) reads
+    // "<path> (deleted)".
+    let file: string | null = null;
+    try {
+      file = fs.readlinkSync(`${dir}/exe`).replace(/ \(deleted\)$/, '');
+    }
+    catch { /* not readable */ }
+    return { pid, name: label.name, title: label.name, detail: label.detail, path: file, util: null, memMB: null, sharedMB: null, gpu: null, start };
+  }
+}
+
+/** Where new scanners look. The tests point these away from the real /proc. */
+export const DXG_DEFAULTS = { root: '/proc', dev: '/dev/dxg' };

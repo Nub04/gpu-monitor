@@ -1,4 +1,5 @@
 import vscode = require('vscode');
+import fs = require('fs');
 import path = require('path');
 import { GpuService, Adapter, Snapshot, ProcessRow } from './gpuService';
 import { GpuDashboardPanel } from './panel';
@@ -222,6 +223,31 @@ function staleReason(): string | undefined {
   return undefined;
 }
 
+/**
+ * Linux: whether pid is a parent, grandparent and so on of the extension host, such as
+ * the VS Code server and the program that started it. Read from /proc when End is asked.
+ */
+function isAncestor(pid: number): boolean {
+  if (process.platform !== 'linux') {
+    return false;
+  }
+  let p = process.ppid;
+  for (let i = 0; i < 64 && p > 1; i++) {
+    if (p === pid) {
+      return true;
+    }
+    try {
+      // The ppid is the second field after the name, which can hold spaces and parentheses.
+      const stat = fs.readFileSync(`/proc/${p}/stat`, 'utf8');
+      p = parseInt(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1], 10);
+    }
+    catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function sameFile(a: unknown, b: string): boolean {
   if (typeof a !== 'string' || !a || !b) {
     return false;
@@ -243,8 +269,10 @@ async function endProcess(msg: any): Promise<void> {
     return;
   }
   // The extension host, the editor window behind it, and any other process running the
-  // editor's own executable, such as its GPU process.
-  if (!distro && (pid === process.pid || pid === process.ppid || sameFile(p.path, process.execPath))) {
+  // editor's own executable, such as its GPU process. In a window connected to WSL that
+  // executable is the VS Code server's node, so its server, extension hosts and other
+  // helpers are all refused, and so is every process the extension host descends from.
+  if (!distro && (pid === process.pid || pid === process.ppid || sameFile(p.path, process.execPath) || isAncestor(pid))) {
     vscode.window.showWarningMessage(`GPU Monitor will not end ${label}: VS Code itself runs in it.`);
     return;
   }

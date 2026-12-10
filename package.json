@@ -120,11 +120,11 @@
 						"root"
 					],
 					"enumDescriptions": [
-						"Do not look inside WSL. GPU work in WSL is shown as vmwp.exe only.",
-						"Look as the distribution's default user. Processes of other Linux users, such as services running as root, are not listed.",
-						"Look as root inside the distribution, which also lists other users' processes."
+						"Do not look inside WSL. GPU work in WSL is shown as vmwp.exe only, and a window connected to WSL lists only what nvidia-smi reports.",
+						"Look as the distribution's default user. Processes of other Linux users, such as services running as root, are not listed. In a window connected to WSL: your own processes only.",
+						"Look as root inside the distribution, which also lists other users' processes. In a window connected to WSL the extension reads /proc as the user VS Code runs as, so this is the same as user unless VS Code runs as root."
 					],
-					"description": "Whether the dashboard lists the Linux processes behind the WSL virtual machine while it is using the GPU.",
+					"description": "Whether the dashboard lists the Linux programs using the GPU in WSL: from Windows, the processes behind the WSL virtual machine while it is using the GPU; in a window connected to WSL, the processes that have the GPU device /dev/dxg open.",
 					"scope": "application"
 				},
 				"gpuMonitor.statusBar.enabled": {

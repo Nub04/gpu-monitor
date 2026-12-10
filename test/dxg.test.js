@@ -1,0 +1,590 @@
+'use strict';
+// Inside WSL: the processes holding /dev/dxg, read from /proc (DxgScanner in src/wsl.ts),
+// and how the Linux process table uses them. Every test reads a fake /proc made here,
+// never the real one, and the fake PIDs are above pid_max, so none can exist. Nothing
+// here ends a process.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { performance } = require('perf_hooks');
+const { service, extension, fakeSmi, sleep, OUT } = require('./support/load');
+const stub = require('./support/vscode');
+
+// Symbolic links for the fake fd entries: not on Windows, where making them can need
+// rights the tests do not have. The scan itself only runs inside WSL, which is Linux.
+const NO_LINKS = process.platform === 'win32' && 'the fake /proc is made of symbolic links';
+const LINUX = process.platform === 'linux';
+const smi = LINUX ? fakeSmi() : undefined;
+
+const BASE = 4194400;
+const DEV = '/dev/dxg';
+
+/**
+ * A fake /proc. procs: { pid: { comm, cmdline, start, fds: [targets], exe, unreadable } }.
+ * cmdline is an array of arguments, joined with NUL as the kernel does.
+ */
+function fakeProc(procs, release = '6.0.0-microsoft-standard-WSL2') {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-proc-'));
+  fs.mkdirSync(path.join(root, 'sys', 'kernel'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'sys', 'kernel', 'osrelease'), release + '\n');
+  // Entries of the real /proc that are not processes.
+  fs.mkdirSync(path.join(root, 'self'));
+  fs.writeFileSync(path.join(root, 'uptime'), '1 1\n');
+  for (const [pid, p] of Object.entries(procs)) {
+    const dir = path.join(root, String(pid));
+    fs.mkdirSync(path.join(dir, 'fd'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'comm'), (p.comm ?? 'proc') + '\n');
+    fs.writeFileSync(path.join(dir, 'cmdline'), (p.cmdline ?? []).map(a => a + '\0').join(''));
+    // Field 22 is the start time; the name may hold spaces and parentheses.
+    fs.writeFileSync(path.join(dir, 'stat'), `${pid} (${p.comm ?? 'proc'}) S 1 ${pid} ${pid} 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 ${p.start ?? 1000} 1000 100\n`);
+    if (p.exe) {
+      fs.symlinkSync(p.exe, path.join(dir, 'exe'));
+    }
+    (p.fds ?? []).forEach((target, fd) => fs.symlinkSync(target, path.join(dir, 'fd', String(fd))));
+    if (p.unreadable) {
+      fs.chmodSync(path.join(dir, 'fd'), 0);
+    }
+  }
+  return root;
+}
+
+function remove(root) {
+  for (const d of fs.readdirSync(root)) {
+    try { fs.chmodSync(path.join(root, d, 'fd'), 0o755); } catch { /* not a process */ }
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
+function scanner(root, set = {}) {
+  const { DxgScanner } = require(path.join(OUT, 'wsl.js'));
+  const s = new DxgScanner();
+  Object.assign(s, { root, dev: DEV, inside: true }, set);
+  return s;
+}
+
+/** Every path the scan opens, reads or lists, by the fs call that did it. */
+function watchFs() {
+  const seen = [];
+  const names = ['readFileSync', 'openSync', 'readlinkSync', 'readdirSync', 'statSync'];
+  const orig = {};
+  for (const n of names) {
+    orig[n] = fs[n];
+    fs[n] = function (p, ...rest) {
+      seen.push([n, String(p)]);
+      return orig[n].call(this, p, ...rest);
+    };
+  }
+  return { seen, restore: () => Object.assign(fs, orig) };
+}
+
+const filler = (n) => Array.from({ length: n }, (_, i) => i % 3 ? `socket:[${1000 + i}]` : '/dev/null');
+
+test('a process holding /dev/dxg among hundreds of files is listed by name, without GPU figures', { skip: NO_LINKS }, async () => {
+  const fds = filler(400);
+  fds[300] = DEV;
+  const root = fakeProc({
+    [BASE + 1]: { comm: 'python3', cmdline: ['/usr/bin/python3', 'train.py', '--token=secret'], start: 4410, fds, exe: '/usr/bin/python3.12' },
+    [BASE + 2]: { comm: 'bash', cmdline: ['bash'], fds: filler(5) },
+    [BASE + 3]: { comm: 'ollama', cmdline: ['/usr/local/bin/ollama', 'serve', '--key', 'k'], start: 5000, fds: ['/dev/null', DEV], exe: '/usr/local/bin/ollama' }
+  });
+  try {
+    const rows = await scanner(root).scan();
+    assert.deepEqual(rows, [
+      { pid: BASE + 1, name: 'python3', title: 'python3', detail: 'train.py', path: '/usr/bin/python3.12', util: null, memMB: null, sharedMB: null, gpu: null, start: '4410' },
+      { pid: BASE + 3, name: 'ollama', title: 'ollama', detail: 'serve', path: '/usr/local/bin/ollama', util: null, memMB: null, sharedMB: null, gpu: null, start: '5000' }
+    ]);
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test('the walk stops at the first /dev/dxg link and reads nothing else of processes without one', { skip: NO_LINKS }, async () => {
+  const fds = filler(200);
+  fds[10] = DEV;
+  fds[20] = DEV;
+  const root = fakeProc({
+    [BASE + 1]: { comm: 'holder', fds },
+    [BASE + 2]: { comm: 'other', cmdline: ['other', '--x'], fds: filler(50) }
+  });
+  const w = watchFs();
+  let rows;
+  try {
+    rows = await scanner(root).scan();
+  }
+  finally {
+    w.restore();
+  }
+  try {
+    assert.deepEqual(rows.map(r => r.pid), [BASE + 1]);
+    // The fake fd directory may list its entries in any order; /proc lists them by number.
+    const links = w.seen.filter(([n, p]) => n === 'readlinkSync' && p.includes(`/${BASE + 1}/fd/`)).map(([, p]) => fds[Number(path.basename(p))]);
+    assert.deepEqual(links.filter(l => l === DEV), [DEV], 'not one /dev/dxg link read');
+    assert.equal(links[links.length - 1], DEV, 'links read after the first /dev/dxg');
+    const other = w.seen.filter(([n, p]) => p.includes(`/${BASE + 2}/`) && n !== 'readlinkSync' && n !== 'readdirSync');
+    assert.deepEqual(other, [], 'comm, cmdline, stat or exe read of a process without /dev/dxg');
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test('a process whose files may not be read ends at once, and the others are still found', { skip: (NO_LINKS || (process.getuid?.() === 0 && 'root reads every directory')) }, async () => {
+  const root = fakeProc({
+    [BASE + 1]: { comm: 'theirs', fds: [DEV], unreadable: true },
+    [BASE + 2]: { comm: 'mine', fds: ['/dev/null', DEV] }
+  });
+  const w = watchFs();
+  let rows;
+  try {
+    rows = await scanner(root).scan();
+  }
+  finally {
+    w.restore();
+  }
+  try {
+    assert.deepEqual(rows.map(r => r.name), ['mine']);
+    const theirs = w.seen.filter(([, p]) => p.includes(`/${BASE + 1}/`));
+    assert.deepEqual(theirs.map(([n]) => n), ['readdirSync'], 'only the refused directory');
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test("as root with the lookup on 'user', other users' processes are not read", { skip: NO_LINKS }, async () => {
+  const root = fakeProc({ [BASE + 1]: { comm: 'theirs', fds: [DEV] } });
+  try {
+    // The fake files belong to whoever runs the test; a scanner that is root (uid 0)
+    // takes them for another user's unless it is that user.
+    const mine = process.getuid?.() ?? 1000;
+    if (mine !== 0) {
+      assert.deepEqual(await scanner(root, { uid: 0, lookup: 'user' }).scan(), []);
+      assert.equal((await scanner(root, { uid: 0, lookup: 'root' }).scan()).length, 1);
+    }
+    assert.equal((await scanner(root, { uid: mine, lookup: 'user' }).scan()).length, 1);
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test('a process that exits during the scan is left out, wherever the scan was', { skip: NO_LINKS }, async () => {
+  const procs = {};
+  for (let k = 1; k <= 6; k++) {
+    procs[BASE + k] = { comm: `p${k}`, fds: ['/dev/null', DEV], start: 100 + k };
+  }
+  const root = fakeProc(procs);
+  // Each of these processes exits at one step: before its fd directory is opened, between
+  // listing and reading a link, before comm, before cmdline, and before stat.
+  const exitAt = {
+    [BASE + 1]: ['readdirSync', '/fd'],
+    [BASE + 2]: ['readlinkSync', '/fd/1'],
+    [BASE + 3]: ['readFileSync', '/comm'],
+    [BASE + 4]: ['openSync', '/cmdline'],
+    [BASE + 5]: ['readFileSync', '/stat']
+  };
+  const orig = {};
+  for (const n of ['readdirSync', 'readlinkSync', 'readFileSync', 'openSync']) {
+    orig[n] = fs[n];
+    fs[n] = function (p, ...rest) {
+      for (const [pid, [call, tail]] of Object.entries(exitAt)) {
+        if (call === n && String(p) === path.join(root, pid) + tail) {
+          // The process is gone: its whole directory, as the kernel takes it away.
+          fs.rmSync(path.join(root, pid), { recursive: true, force: true });
+        }
+      }
+      return orig[n].call(this, p, ...rest);
+    };
+  }
+  let rows;
+  try {
+    rows = await scanner(root).scan();
+  }
+  finally {
+    Object.assign(fs, orig);
+    remove(root);
+  }
+  assert.deepEqual(rows.map(r => r.pid), [BASE + 6]);
+});
+
+test('kernel threads (no files, no command line, no program) are not listed or read further', { skip: NO_LINKS }, async () => {
+  const root = fakeProc({
+    [BASE + 1]: { comm: 'kworker/0:1', fds: [] },
+    [BASE + 2]: { comm: 'app', fds: [DEV] }
+  });
+  const w = watchFs();
+  let rows;
+  try {
+    rows = await scanner(root, { lookup: 'root' }).scan();
+  }
+  finally {
+    w.restore();
+  }
+  try {
+    assert.deepEqual(rows.map(r => r.name), ['app']);
+    assert.deepEqual(w.seen.filter(([, p]) => p.includes(`/${BASE + 1}/`)).map(([n]) => n), ['readdirSync']);
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test('names with control characters and very long names follow the rules of the wsl.exe rows', { skip: NO_LINKS }, async () => {
+  const long = 'x'.repeat(300);
+  const root = fakeProc({
+    [BASE + 1]: { comm: 'evil\tname\u001b[31m', cmdline: ['evil', 'serve\nP\t1\t2\tforged'], fds: [DEV] },
+    [BASE + 2]: { comm: long, cmdline: ['/usr/bin/python3', `/srv/${long}.py`, '--password=hunter2'], fds: [DEV] },
+    [BASE + 3]: { comm: 'node', cmdline: ['node', '-e', 'x'.repeat(100000)], fds: [DEV] }
+  });
+  try {
+    const rows = await scanner(root).scan();
+    const { WslResolver } = require(path.join(OUT, 'wsl.js'));
+    const w = new WslResolver(() => { });
+    assert.equal(rows[0].name, 'evil name [31m');
+    assert.ok(!/[\u0000-\u001f]/.test(JSON.stringify(rows.map(r => [r.name, r.detail]))), 'a control character got through');
+    // The name is cut at 64 characters, the detail at 60, and no further argument is shown.
+    assert.equal(rows[1].name, 'x'.repeat(64));
+    assert.ok(rows[1].detail.length <= 60, rows[1].detail);
+    assert.ok(!rows.some(r => /hunter2|forged/.test(`${r.name} ${r.detail}`)));
+    // The same answer as a wsl.exe row with the same comm and command line.
+    const viaShell = w.parse(`P\t${BASE + 2}\t1000\t${long.slice(0, 64)}\t/usr/bin/python3 /srv/${long}.py --password=hunter2`)[0];
+    assert.deepEqual([rows[1].name, rows[1].detail], [viaShell.name, viaShell.detail]);
+    // A command line of 100 KB is read only in part.
+    assert.equal(rows[2].name, 'node');
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test("with the lookup 'off' nothing is read at all", { skip: NO_LINKS }, async () => {
+  const root = fakeProc({ [BASE + 1]: { comm: 'app', fds: [DEV] } });
+  const w = watchFs();
+  let rows;
+  try {
+    rows = await scanner(root, { lookup: 'off' }).scan();
+  }
+  finally {
+    w.restore();
+  }
+  remove(root);
+  assert.equal(rows, undefined);
+  assert.deepEqual(w.seen, []);
+});
+
+test('a second scan while one runs is skipped, and a scan aborted midway returns nothing', { skip: NO_LINKS }, async () => {
+  const procs = {};
+  for (let k = 1; k <= 60; k++) {
+    procs[BASE + k] = { comm: `p${k}`, fds: k % 7 ? filler(20) : [DEV] };
+  }
+  const root = fakeProc(procs);
+  try {
+    // A slice of 0 ms yields after every process.
+    const s = scanner(root, { sliceMs: 0 });
+    const first = s.scan();
+    assert.equal(s.busy, true);
+    assert.equal(await s.scan(), undefined, 'a second scan ran over the first');
+    assert.equal((await first).length, 8);
+    assert.equal(s.busy, false);
+    const again = s.scan();
+    await new Promise(r => setImmediate(r));
+    s.abort();
+    assert.equal(await again, undefined);
+    assert.equal((await s.scan()).length, 8, 'a scan after an aborted one');
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test('the scan never holds the event loop much longer than its slice', { skip: NO_LINKS }, async () => {
+  const procs = {};
+  for (let k = 1; k <= 150; k++) {
+    procs[BASE + k] = { comm: `p${k}`, fds: k === 150 ? [...filler(2000), DEV] : filler(30) };
+  }
+  const root = fakeProc(procs);
+  try {
+    const s = scanner(root, { sliceMs: 2 });
+    let longest = 0;
+    let last = performance.now();
+    let on = true;
+    const tick = () => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+      if (on) {
+        setImmediate(tick);
+      }
+    };
+    setImmediate(tick);
+    const rows = await s.scan();
+    on = false;
+    assert.deepEqual(rows.map(r => r.pid), [BASE + 150]);
+    // A slice ends at the first check after 2 ms; checks come after each process and
+    // every 32 links. Generous for a loaded test machine.
+    assert.ok(longest < 25, `longest slice ${longest.toFixed(1)} ms`);
+  }
+  finally {
+    remove(root);
+  }
+});
+
+test('inside WSL is /dev/dxg plus a WSL kernel or WSL_DISTRO_NAME', { skip: NO_LINKS }, () => {
+  const { DxgScanner } = require(path.join(OUT, 'wsl.js'));
+  const wslRoot = fakeProc({});
+  const plainRoot = fakeProc({}, '6.0.0-generic');
+  const dev = path.join(wslRoot, 'dxg');
+  fs.writeFileSync(dev, '');
+  const saved = process.env.WSL_DISTRO_NAME;
+  delete process.env.WSL_DISTRO_NAME;
+  try {
+    const at = (root, d) => Object.assign(new DxgScanner(), { root, dev: d }).isInside();
+    assert.equal(at(wslRoot, dev), LINUX);
+    assert.equal(at(wslRoot, path.join(wslRoot, 'none')), false);
+    assert.equal(at(plainRoot, dev), false);
+    process.env.WSL_DISTRO_NAME = 'Test';
+    assert.equal(at(plainRoot, dev), LINUX);
+  }
+  finally {
+    if (saved === undefined) {
+      delete process.env.WSL_DISTRO_NAME;
+    }
+    else {
+      process.env.WSL_DISTRO_NAME = saved;
+    }
+    remove(wslRoot);
+    remove(plainRoot);
+  }
+});
+
+// ---------------------------------------------------------------- the Linux process table
+
+const made = [];
+test.after(() => {
+  for (const svc of made) {
+    svc.dispose();
+  }
+});
+
+/** A service on the Linux poll backend whose /proc scan reads root, as inside WSL. */
+function make(root, config = {}) {
+  const mod = service();
+  for (const [k, v] of Object.entries({ pollIntervalMs: 500, unfocusedPollIntervalMs: 1000, ...config })) {
+    mod.vscode.config.set(k, v);
+  }
+  const svc = new mod.GpuService(stub.context(path.join(__dirname, '..')));
+  made.push(svc);
+  Object.assign(svc.dxg ?? {}, { root, dev: DEV, inside: true });
+  const snaps = [];
+  svc.onSnapshot(s => snaps.push(s));
+  return { svc, snaps, mod };
+}
+
+async function until(cond, ms) {
+  const t0 = Date.now();
+  while (!cond() && Date.now() - t0 < ms) {
+    await sleep(10);
+  }
+}
+
+test('inside WSL the table lists the /dev/dxg holders, and nvidia-smi rows win for the same PID', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  smi.apps([`${BASE + 1}, /usr/bin/python3, 2048`]);
+  const root = fakeProc({
+    [BASE + 1]: { comm: 'python3', cmdline: ['python3', 'train.py'], fds: [DEV], start: 7 },
+    [BASE + 2]: { comm: 'ollama', cmdline: ['ollama', 'serve'], fds: [DEV], start: 8 }
+  });
+  const { svc, snaps } = make(root);
+  try {
+    svc.start();
+    svc.setProcessDetail(true, true);
+    await until(() => snaps.some(s => s.processes.length === 2), 4000);
+    const last = snaps.filter(s => s.processes.length).pop();
+    assert.deepEqual(last?.processes.map(p => [p.pid, p.name, p.memMB, p.util]), [
+      [BASE + 1, 'python3', 2048, null],
+      [BASE + 2, 'ollama', null, null]
+    ]);
+  }
+  finally {
+    svc.dispose();
+    smi.apps([]);
+    remove(root);
+  }
+});
+
+test("with the lookup 'off' only nvidia-smi's rows are listed", { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  smi.apps([`${BASE + 1}, /usr/bin/python3, 2048`]);
+  const root = fakeProc({ [BASE + 2]: { comm: 'ollama', fds: [DEV] } });
+  const { svc, snaps } = make(root, { 'wsl.processLookup': 'off' });
+  try {
+    svc.start();
+    svc.setProcessDetail(true, true);
+    await until(() => snaps.some(s => s.processes.length), 4000);
+    await sleep(700);
+    assert.ok(snaps.some(s => s.processes.length), 'no process rows');
+    assert.ok(snaps.every(s => s.processes.every(p => p.pid === BASE + 1)), 'a /dev/dxg holder was listed with the lookup off');
+  }
+  finally {
+    svc.dispose();
+    smi.apps([]);
+    remove(root);
+  }
+});
+
+test('the scan runs only while the process table is visible, and its rows are let go when it is hidden', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  const root = fakeProc({ [BASE + 2]: { comm: 'ollama', fds: [DEV] } });
+  const { svc, snaps } = make(root);
+  let scans = 0;
+  const scan = svc.dxg.scan.bind(svc.dxg);
+  svc.dxg.scan = (...a) => {
+    scans++;
+    return scan(...a);
+  };
+  try {
+    // Status bar only: samples, but no scan.
+    svc.start();
+    await until(() => snaps.filter(s => s.adapters.length).length >= 3, 4000);
+    assert.equal(scans, 0, 'scanned with the dashboard closed');
+    // Visible: rows. Hidden in a background tab, then closed: no rows kept, no scans.
+    for (const [open, visible] of [[true, false], [false, false]]) {
+      svc.setProcessDetail(true, true);
+      await until(() => svc.procs.length === 1, 4000);
+      assert.equal(svc.procs.length, 1, 'no row while visible');
+      svc.setProcessDetail(open, visible);
+      assert.equal(svc.procs.length + svc.dxgRows.length, 0, `rows kept with the dashboard ${open ? 'hidden' : 'closed'}`);
+      const n = scans;
+      const s0 = snaps.length;
+      await until(() => snaps.length >= s0 + 3, 4000);
+      assert.equal(scans, n, `scanned with the dashboard ${open ? 'hidden' : 'closed'}`);
+    }
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
+
+test('/proc is walked at every second refresh of the list, and the refresh between keeps the rows', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  smi.apps([]);
+  const root = fakeProc({ [BASE + 2]: { comm: 'ollama', fds: [DEV] } });
+  const { svc } = make(root, { pollIntervalMs: 60000 });
+  let scans = 0;
+  const scan = svc.dxg.scan.bind(svc.dxg);
+  svc.dxg.scan = (...a) => {
+    scans++;
+    return scan(...a);
+  };
+  try {
+    svc.start();
+    await until(() => svc.lastSnapshot?.adapters.length, 4000);
+    svc.setProcessDetail(true, true);
+    await until(() => svc.procs.length === 1, 4000);
+    assert.equal(scans, 1);
+    // The next refresh of the list, 5 s later: nvidia-smi is asked again, /proc is not.
+    svc.procsAt = 0;
+    await svc.pollNow(svc.epoch);
+    assert.equal(scans, 1, 'walked /proc at the refresh in between');
+    assert.deepEqual(svc.lastSnapshot.processes.map(p => p.pid), [BASE + 2]);
+    // 10 s after the walk: walked again.
+    svc.procsAt = 0;
+    svc.dxgAt -= 10000;
+    await svc.pollNow(svc.epoch);
+    assert.equal(scans, 2);
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
+
+test('hiding the dashboard stops a scan that is running', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  const procs = {};
+  for (let k = 1; k <= 40; k++) {
+    procs[BASE + k] = { comm: `p${k}`, fds: [DEV] };
+  }
+  const root = fakeProc(procs);
+  const { svc } = make(root);
+  try {
+    svc.dxg.sliceMs = 0;
+    svc.setProcessDetail(true, true);
+    const running = svc.dxg.scan();
+    svc.setProcessDetail(true, false);
+    assert.equal(await running, undefined);
+    assert.equal(svc.procs.length, 0);
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
+
+test('a sample while a scan is still running does not start another one', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  const procs = {};
+  for (let k = 1; k <= 40; k++) {
+    procs[BASE + k] = { comm: `p${k}`, fds: [DEV] };
+  }
+  const root = fakeProc(procs);
+  const { svc } = make(root);
+  try {
+    svc.start();
+    await until(() => svc.lastSnapshot?.adapters.length, 4000);
+    svc.dxg.sliceMs = 0;
+    let reads = 0;
+    const read = svc.linuxProcesses.bind(svc);
+    svc.linuxProcesses = () => {
+      reads++;
+      return read();
+    };
+    // Set directly, so that no sample is started here but the one below.
+    svc.wantProcesses = true;
+    const running = svc.dxg.scan();
+    await svc.pollNow(svc.epoch);
+    assert.equal(reads, 0, 'the process list was read again over a running scan');
+    assert.equal((await running).length, 40);
+    await svc.pollNow(svc.epoch);
+    assert.equal(reads, 1, 'not read once the scan had ended');
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
+
+// ---------------------------------------------------------------- End
+
+test("End refuses the VS Code server's processes in a window connected to WSL", { skip: !LINUX && 'reads /proc' }, async () => {
+  const r = extension();
+  // Paused by hand, so nothing can be ended: the message says which check refused.
+  r.vscode.config.set('statusBar.enabled', false);
+  r.ext.activate(r.context);
+  try {
+    await r.vscode.commands.executeCommand('gpuMonitor.togglePause');
+    await r.vscode.commands.executeCommand('gpuMonitor.showDashboard');
+    const svc = r.context.subscriptions[0];
+    const panel = r.vscode.panels[0];
+    const end = async (pid, file) => {
+      // A start time no process has, so even a check that let it through ends nothing.
+      svc.publish({ ts: Date.now(), platform: 'linux', adapters: [], processes: [{ pid, name: 'node', title: 'node', path: file, start: '1', util: null, memMB: null }] });
+      r.vscode.messages.length = 0;
+      panel.receive({ type: 'kill', pid });
+      await sleep(50);
+      return r.vscode.messages.map(m => m.text).join('\n');
+    };
+    // Another process of the server's own node (another extension host, say).
+    assert.match(await end(BASE + 1, process.execPath), /will not end .*VS Code itself/);
+    // The process that started the parent of this one (as the server starts the
+    // extension host), whatever its program.
+    const stat = fs.readFileSync(`/proc/${process.ppid}/stat`, 'utf8');
+    const grand = parseInt(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1], 10);
+    if (grand > 1) {
+      assert.match(await end(grand, '/usr/bin/launcher'), /will not end .*VS Code itself/);
+    }
+    // Any other program goes on to the next check.
+    assert.match(await end(BASE + 2, '/usr/local/bin/ollama'), /cannot end .*paused/);
+  }
+  finally {
+    r.ext.deactivate();
+  }
+});

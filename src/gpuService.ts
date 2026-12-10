@@ -6,7 +6,7 @@ import path = require('path');
 import readline = require('readline');
 import { performance } from 'perf_hooks';
 import { NvidiaSource, mergeNvidia, rowToAdapter } from './nvidia';
-import { WslResolver, WslProcess } from './wsl';
+import { WslResolver, WslProcess, DxgScanner, linuxStart } from './wsl';
 import { HELPER_SHA256 } from './helperHashes';
 import { bundledHelper } from './helper';
 
@@ -217,22 +217,8 @@ interface Conf {
   allowSleep: boolean;
 }
 
-/**
- * Start time of a Linux process (field 22 of /proc/<pid>/stat, in clock ticks since
- * boot), or null. With the PID it names one process: a reused PID has a later start.
- */
-export function linuxStart(pid: number, root = '/proc'): string | null {
-  try {
-    // The name in field 2 can hold spaces and parentheses, so fields are counted from
-    // the last ')'.
-    const stat = fs.readFileSync(`${root}/${pid | 0}/stat`, 'utf8');
-    const f = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return /^\d+$/.test(f[19] ?? '') ? f[19] : null;
-  }
-  catch {
-    return null;
-  }
-}
+// The start time of a Linux process, in src/wsl.ts so that the /proc scan there shares it.
+export { linuxStart };
 
 /**
  * Collects GPU snapshots.
@@ -356,9 +342,19 @@ export class GpuService implements vscode.Disposable {
   private applied = 0;
   /** Of each GPU name, the helper's adapter listed in the last snapshot (its LUID). */
   private readonly listedLast = new Map<string, string>();
-  // Linux: the compute-process list from nvidia-smi, and when it was read.
+  // Linux: the process list (nvidia-smi's compute processes, and inside WSL the
+  // processes holding /dev/dxg), and when it was read.
   private procs: ProcessRow[] = [];
   private procsAt = 0;
+  /** Inside WSL: the processes holding /dev/dxg, read from /proc. */
+  private readonly dxg = new DxgScanner();
+  /**
+   * The /dev/dxg rows of the table and when they were read. They are read at every
+   * second refresh of the list (every 10 s), so a program shows up within two, and the
+   * refresh in between keeps these. Let go with the rest of the list.
+   */
+  private dxgRows: ProcessRow[] = [];
+  private dxgAt = 0;
   constructor(private readonly context: vscode.ExtensionContext) {
     const log = (m: string) => this.log(m);
     this.nv = new NvidiaSource(log);
@@ -386,6 +382,15 @@ export class GpuService implements vscode.Disposable {
     };
     const lookup = c.get<string>('wsl.processLookup', 'user');
     this.wsl.lookup = lookup === 'off' || lookup === 'root' ? lookup : 'user';
+    if (this.dxg.lookup !== this.wsl.lookup) {
+      // A scan under the old setting is dropped, and the list is read again at the next
+      // sample, so turning the lookup off clears the rows at once.
+      this.dxg.lookup = this.wsl.lookup;
+      this.dxg.abort();
+      this.dxgRows = [];
+      this.dxgAt = 0;
+      this.procsAt = 0;
+    }
   }
   get normalIntervalMs(): number { return this.conf.interval; }
   get slow(): boolean { return this._mode === 'slow' && !this.watched; }
@@ -474,6 +479,7 @@ export class GpuService implements vscode.Disposable {
       try { c.kill(); } catch { /* gone */ }
     }
     this.nv.stop();
+    this.dxg.abort();
   }
   dispose(): void {
     this.disposed = true;
@@ -521,7 +527,11 @@ export class GpuService implements vscode.Disposable {
     this.procsAt = 0;
     if (!enabled) {
       // The Linux rows are shown only on the dashboard and read again when it is shown.
+      // A /proc scan still running stops at its next slice.
       this.procs = [];
+      this.dxgRows = [];
+      this.dxgAt = 0;
+      this.dxg.abort();
     }
     if (this.backend === 'native') {
       this.send(`processes ${enabled ? 1 : 0}`);
@@ -1516,8 +1526,10 @@ export class GpuService implements vscode.Disposable {
     if (process.platform === 'linux') {
       this.nv.latest(this.intervalMs * 3 + 5000).forEach((r, i) => adapters.push(rowToAdapter(r, i)));
       if (adapters.length && this.wantProcesses) {
-        // A second nvidia-smi call, so it is made at most every 5 s.
-        if (Date.now() - this.procsAt >= 5000) {
+        // A second nvidia-smi call, so it is made at most every 5 s, and inside WSL a walk
+        // of /proc at every second of these. A walk still running is never overlapped:
+        // the table stays as it is and the next sample tries again.
+        if (Date.now() - this.procsAt >= 5000 && !this.dxg.busy) {
           this.procsAt = Date.now();
           const rows = await this.linuxProcesses();
           // Kept only while the dashboard still wants them: it may have been closed or
@@ -1546,7 +1558,35 @@ export class GpuService implements vscode.Disposable {
       cp.execFile(cmd, args, { timeout: 8000, maxBuffer: 4 << 20 }, (err, stdout) => resolve(err ? '' : stdout));
     });
   }
+  /**
+   * The Linux process table: nvidia-smi's compute processes and, inside WSL, where
+   * nvidia-smi lists none, the processes holding /dev/dxg, at most processes.maxRows of
+   * them. For a PID in both, the nvidia-smi row is kept, with its memory figure.
+   */
   private async linuxProcesses(): Promise<ProcessRow[]> {
+    const scan = Date.now() - this.dxgAt >= 10000;
+    const [rows, found] = await Promise.all([this.computeApps(), scan ? this.dxg.scan(this.rows) : undefined]);
+    let dxg = this.dxgRows;
+    if (scan) {
+      // undefined: not inside WSL, lookup off, or the scan was stopped. A stopped scan is
+      // tried again at the next refresh.
+      dxg = found ?? [];
+      if (found && this.wantProcesses) {
+        this.dxgRows = found;
+        this.dxgAt = Date.now();
+      }
+    }
+    if (dxg.length) {
+      const listed = new Set(rows.map(r => r.pid));
+      for (const r of dxg) {
+        if (!listed.has(r.pid)) {
+          rows.push(r);
+        }
+      }
+    }
+    return rows;
+  }
+  private async computeApps(): Promise<ProcessRow[]> {
     // The same nvidia-smi as the GPU query: WSL keeps it in /usr/lib/wsl/lib, which is
     // not always on PATH.
     const smi = this.nv.command;
