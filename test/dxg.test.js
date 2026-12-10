@@ -860,3 +860,93 @@ test('the dashboard\'s row title and the End dialog show a path or name without 
     r.ext.deactivate();
   }
 });
+
+test('an abort stops the walk itself, not only its answer, between processes and within one', { skip: NO_LINKS }, async () => {
+  // Few files each: the walk yields between processes. Many files each: it yields
+  // within a process's list, and must stop there too, not at the end of that list.
+  for (const files of [8, 300]) {
+    const procs = {};
+    for (let k = 1; k <= 120; k++) {
+      procs[BASE + k] = { comm: `p${k}`, fds: filler(files) };
+    }
+    const root = fakeProc(procs);
+    const w = watchFs();
+    try {
+      const s = scanner(root, { sliceMs: 0 });
+      const p = s.scan();
+      // Until the walk is in the middle of a list: past the first process, and (with many
+      // files) about 100 links into the second.
+      const links = () => w.seen.filter(([n]) => n === 'readlinkSync').length;
+      while (links() < (files === 8 ? 50 : files + 100)) {
+        await new Promise(r => setImmediate(r));
+      }
+      const at = w.seen.length;
+      s.abort();
+      assert.equal(await p, undefined);
+      // At most what one slice was already doing when the abort came.
+      assert.ok(w.seen.length - at <= 40, `${files} files each: ${w.seen.length - at} reads after the abort`);
+      assert.ok(at < 120 * (files + 2) / 2, 'the abort came early in the walk');
+    }
+    finally {
+      w.restore();
+      remove(root);
+    }
+  }
+});
+
+test('an abort that comes after the walk\'s last read still drops the answer', { skip: NO_LINKS }, async () => {
+  const root = fakeProc({ [BASE + 1]: { comm: 'holder', start: 5, fds: [DEV] } });
+  const s = scanner(root, { sliceMs: 1000 });
+  const orig = fs.readlinkSync;
+  // The abort is queued while the walk reads the device link, so it runs after the walk
+  // has returned its list and before the rows are handed back.
+  fs.readlinkSync = function (p, ...rest) {
+    const link = orig.call(this, p, ...rest);
+    if (link === DEV) {
+      queueMicrotask(() => s.abort());
+    }
+    return link;
+  };
+  try {
+    assert.equal(await s.scan(), undefined);
+  }
+  finally {
+    fs.readlinkSync = orig;
+    remove(root);
+  }
+  // Without the abort the same scan lists the process.
+  const again = fakeProc({ [BASE + 1]: { comm: 'holder', start: 5, fds: [DEV] } });
+  try {
+    assert.deepEqual((await scanner(again).scan()).map(r => r.pid), [BASE + 1]);
+  }
+  finally {
+    remove(again);
+  }
+});
+
+test('changing the lookup drops a scan that is running', { skip: !LINUX && 'the Linux poll backend runs only on Linux' }, async () => {
+  const procs = {};
+  for (let k = 1; k <= 300; k++) {
+    procs[BASE + k] = { comm: `p${k}`, fds: k === 300 ? [DEV] : filler(40), start: k };
+  }
+  const root = fakeProc(procs);
+  const { svc, mod } = make(root);
+  svc.dxg.sliceMs = 0;
+  const scans = [];
+  const scan = svc.dxg.scan.bind(svc.dxg);
+  svc.dxg.scan = (...a) => { const p = scan(...a); scans.push(p); return p; };
+  try {
+    svc.start();
+    svc.setProcessDetail(true, true);
+    await until(() => svc.dxg.busy, 4000);
+    assert.ok(svc.dxg.busy, 'no scan started');
+    mod.vscode.config.set('wsl.processLookup', 'root');
+    svc.readConfig();
+    assert.equal(await scans[0], undefined, 'the scan under the old lookup was kept');
+    assert.deepEqual(svc.dxgRows, []);
+  }
+  finally {
+    svc.dispose();
+    remove(root);
+  }
+});
