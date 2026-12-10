@@ -71,7 +71,7 @@ foreach ($c in $list) {
             })
             $snap = Get-Snapshot -samples $samples
             $r.adapters = @($snap.adapters | ForEach-Object {
-                [ordered]@{ name = $_.name; util = $_.util; memUsedMB = $_.memUsedMB; memSharedMB = $_.memSharedMB; tempC = $_.tempC; source = $_.source }
+                [ordered]@{ name = $_.name; util = $_.util; memUsedMB = $_.memUsedMB; memSharedMB = $_.memSharedMB; tempC = $_.tempC; source = $_.source; unmatched = $_['unmatched'] }
             })
             $r.processKeys = @($snap.processes | ForEach-Object { @($_.Keys) -join ',' })
             $r.dxgiNote = $snap.dxgiNote
@@ -116,6 +116,8 @@ const CASES = [
   { name: 'shared-luid', controllers: [NV, IGPU], registry: [...REG, { luid: KEY.nv, pair: '8086:5678' }], samples: FOUR },
   { name: 'one', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), mem(L.igpu, 64)] },
   { name: 'one-of-two', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), eng(L.basic, '3D', 1)] },
+  { name: 'one-acpi', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
+    registry: [{ luid: KEY.igpu, pair: '54534554:0001' }], samples: [eng(L.igpu, '3D', 9)] },
   { name: 'one-not-its-own', controllers: [IGPU], registry: [REG[1]], samples: [eng(L.nv, '3D', 60)] },
   { name: 'inventory', controllers: [NV, IGPU], registry: REG, samples: [], note: 'skipped by -NoDxgi' },
   { name: 'processes', controllers: [NV, IGPU], registry: REG, samples: [eng(L.nv, '3D', 25, '{pid}'), mem(L.nv, 10)] },
@@ -163,6 +165,7 @@ function get(name) {
   return r;
 }
 const view = (r) => r.adapters.map(a => [a.name, a.util, a.memUsedMB, a.memSharedMB]);
+const unmatched = (r) => r.adapters.map(a => a.unmatched === true);
 
 test('four phys_0 LUIDs and two controllers, NVIDIA first: each controller gets its own counters', { skip: SKIP }, () => {
   const want = [['NVIDIA Test GPU', 40, 1024, 50], ['Intel Test Graphics', 5, 128, 300]];
@@ -178,6 +181,9 @@ test('without a certain tie a controller shows no load or memory, not 0% or anot
   assert.equal(r.adapters[0].tempC, 51);
   assert.equal(r.adapters[0].source, 'nvidia-smi+perf-counters');
   assert.equal(r.adapters[1].tempC, null);
+  // Marked, so the dashboard says why; the NVIDIA GPU has nvidia-smi's load.
+  assert.deepStrictEqual(unmatched(r), [false, true]);
+  assert.deepStrictEqual(unmatched(get('four')), [false, false]);
   // With a tie, the busier of the counters and nvidia-smi, as in the DXGI branch.
   assert.deepStrictEqual(view(get('four-smi')), [['NVIDIA Test GPU', 40, 2000, 50], ['Intel Test Graphics', 5, 128, 300]]);
 });
@@ -194,12 +200,16 @@ test('one controller is tied to the only LUID the counters report, and to no oth
   assert.deepStrictEqual(view(get('one')), [['Intel Test Graphics', 7, 64, null]]);
   assert.deepStrictEqual(view(get('one-of-two')), [['Intel Test Graphics', null, null, null]]);
   assert.deepStrictEqual(view(get('one-not-its-own')), [['Intel Test Graphics', null, null, null]]);
+  // A GPU without a PCI vendor and device pair cannot be compared with the registry.
+  assert.deepStrictEqual(view(get('one-acpi')), [['Arm Test GPU', 9, null, null]]);
 });
 
 test('DXGI failing: the snapshot carries the reason, and the first, counter-free snapshot shows no load', { skip: SKIP }, () => {
   const r = get('inventory');
   assert.deepStrictEqual(view(r), [['NVIDIA Test GPU', null, null, null], ['Intel Test Graphics', null, null, null]]);
   assert.equal(r.dxgiNote, 'skipped by -NoDxgi');
+  // Before any counter data, a GPU is waiting for it, not unmatched.
+  assert.deepStrictEqual(unmatched(r), [false, false]);
   assert.equal(get('four').dxgiNote, null);
 });
 
@@ -250,4 +260,52 @@ test('the DXGI reason is logged once, on one line, and not passed on', () => {
     assert.equal('dxgiNote' in s, false);
     assert.equal(s.adapters[0].util, null);
   }
+});
+
+// What the user sees for a GPU the collector could not tie to the counters.
+const webview = require('./support/webview');
+const { extension, OUT } = require('./support/load');
+const untied = { id: 1, name: 'Intel Test Graphics', vendor: 'intel', integrated: true, util: null, engines: {}, memUsedMB: null, memTotalMB: null, memSharedMB: null, unmatched: true };
+const tied = { id: 0, name: 'NVIDIA Test GPU', vendor: 'nvidia', integrated: false, util: 12, engines: {}, memUsedMB: 100, memTotalMB: 8000, memSharedMB: 0 };
+const legacy = () => ({ ts: 1, platform: 'windows', collector: 'legacy', procDetail: true, sampleMs: 2100, adapters: [{ ...tied }, { ...untied }], processes: [] });
+
+test('the tooltip says an unmatched GPU\'s load is not available, and why', () => {
+  const { ext } = extension();
+  const tip = ext.tooltipText(legacy());
+  assert.match(tip, /- Load: not available \(without DXGI, it could not be matched to Windows' GPU counters\)\n/);
+  assert.match(tip, /- Load: 12\.0%\n/);
+  assert.doesNotMatch(tip, /n\/a/);
+});
+
+test('the dashboard says an unmatched GPU\'s load is not available, not "Waiting for counter data"', () => {
+  for (const k of Object.keys(require.cache)) {
+    if (k.startsWith(OUT + path.sep)) {
+      delete require.cache[k];
+    }
+  }
+  const vscode = stub.install();
+  const mod = require(path.join(OUT, 'panel.js'));
+  mod.GpuDashboardPanel.reset();
+  mod.GpuDashboardPanel.createOrShow({ initial: undefined });
+  const panel = vscode.panels[vscode.panels.length - 1];
+  const view = webview.load(panel.webview.html);
+  let sent = panel.posted.length;
+  const pump = () => {
+    for (const msg of view.posted.splice(0)) {
+      panel.receive(msg);
+    }
+    for (; sent < panel.posted.length; sent++) {
+      view.send(panel.posted[sent]);
+    }
+  };
+  pump();
+  for (let i = 0; i < 2; i++) {
+    const s = legacy();
+    mod.GpuDashboardPanel.record(s);
+    mod.GpuDashboardPanel.current.post(s);
+    pump();
+  }
+  assert.match(view.card(1).stats, /^Load not available: without DXGI, this GPU could not be matched to Windows' GPU counters for certain\. Show Log says why DXGI could not be read\.$/);
+  assert.match(view.card(0).stats, /^Avg 12\.0%/);
+  mod.GpuDashboardPanel.reset();
 });

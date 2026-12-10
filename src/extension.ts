@@ -99,7 +99,8 @@ export function tooltipText(snap: Snapshot): string {
   for (const a of snap.adapters) {
     t += `**${md(a.name)}** (${a.integrated ? 'integrated' : 'discrete'})\n\n`;
     const rows = [`Load: ${isNum(a.util) ? a.util.toFixed(1) + '%'
-      : snap.noCounters ? 'not available' : 'n/a'}`];
+      : snap.noCounters ? 'not available'
+        : a.unmatched ? "not available (without DXGI, it could not be matched to Windows' GPU counters)" : 'n/a'}`];
     if (isNum(a.memUsedMB)) {
       rows.push(`VRAM: ${a.memUsedMB} MB${a.memTotalMB ? ` / ${a.memTotalMB} MB` : ''}`);
     }

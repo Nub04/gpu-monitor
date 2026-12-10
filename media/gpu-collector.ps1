@@ -254,7 +254,8 @@ function Select-RegistryAdapters {
 #    registry adapter whose LUID the counters report, and no registry adapter of another
 #    pair has that LUID; or
 #  - it is the only controller, the counters report exactly one LUID, and the registry
-#    does not give that LUID to an adapter of another pair.
+#    does not give that LUID to an adapter of another pair. A controller without a PCI
+#    pair (an ACPI GPU, as on Arm) cannot be compared with the registry, and is tied.
 # Every adapter is usually phys_0 in the counter names, so the phys number says nothing
 # about which controller is which. A controller without a certain tie shows its load
 # and memory as not available, never another GPU's.
@@ -280,7 +281,8 @@ function Get-FallbackTies {
     }
     if ($n -eq 1 -and -not $ties[0] -and $Active.Count -eq 1) {
         $only = @($Active.Keys)[0]
-        $other = @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.pair -ne $pairs[0] })
+        $other = @()
+        if ($pairs[0]) { $other = @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.pair -ne $pairs[0] }) }
         if ($other.Count -eq 0) { $ties[0] = $only }
     }
     return ,$ties
@@ -531,6 +533,10 @@ function Get-Snapshot {
                     $a.source = 'nvidia-smi+perf-counters'
                 }
             }
+            # Counter data came in, but none of it could be tied to this GPU for certain,
+            # and nvidia-smi gave no load either: the dashboard says so, instead of
+            # waiting for counter data that never comes.
+            if (-not $luid -and $activeLuids.Count -gt 0 -and $null -eq $a.util) { $a['unmatched'] = $true }
             $adapters += $a
             $i++
         }

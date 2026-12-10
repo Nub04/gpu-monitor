@@ -37,6 +37,11 @@ export interface Adapter {
   power?: string | null;
   /** Why NVIDIA sensors are not shown: the GPU is asleep, or idle with sensors paused. */
   sensors?: 'asleep' | 'resting';
+  /**
+   * From the PowerShell collector without DXGI: counter data came in, but none could be
+   * tied to this GPU for certain, so its load is not available.
+   */
+  unmatched?: boolean;
   top?: TopProcess | null;
   // nvidia-smi extras
   nvidia?: boolean;

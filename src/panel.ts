@@ -325,6 +325,8 @@ function html(): string {
     spark(c.canvas, h);
     if (last && last.noCounters) {
       c.stats.textContent = "Load not available: Windows' GPU performance counters could not be read. Restart Collector tries again.";
+    } else if (a.unmatched) {
+      c.stats.textContent = "Load not available: without DXGI, this GPU could not be matched to Windows' GPU counters for certain. Show Log says why DXGI could not be read.";
     } else if (h.length) {
       let sum = 0, peak = 0;
       for (const v of h) { sum += v; if (v > peak) peak = v; }
