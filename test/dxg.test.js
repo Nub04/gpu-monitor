@@ -831,6 +831,9 @@ test('names, details and paths carry no controls, separators or direction marks,
   assert.equal(detail('node', '-pe', 'process.env.X'), null);
   assert.equal(detail('python3', '-uc', 'import os'), null);
   assert.equal(detail('sh', '-ec', 'run'), null);
+  // Also when the code is itself a file name: it is what -c runs, not the script.
+  assert.equal(detail('bash', '-lc', 'run.sh'), null);
+  assert.equal(detail('node', '-pe', 'x.js'), null);
   assert.equal(detail('python3', '-u', 'train.py'), 'train.py');
   // An interpreter's detail is a script file name with an extension, or a module after
   // -m: never code given after -E or -r, and never an option's argument.
