@@ -138,6 +138,13 @@ const CASES = [
   { name: 'one-of-two', controllers: [IGPU], registry: [], samples: [eng(L.igpu, '3D', 7), eng(L.basic, '3D', 1)] },
   { name: 'one-acpi', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
     registry: [{ luid: KEY.igpu, pair: '54534554:0001' }], samples: [eng(L.igpu, '3D', 9)] },
+  // The only LUID the counters name is a software adapter's: no tie, pair or not.
+  { name: 'x-one-nopair-software', controllers: [{ Name: 'Arm Test GPU', PNPDeviceID: 'ACPI\\VEN_TEST&DEV_0001\\0', DriverVersion: '3.0' }],
+    registry: [{ luid: KEY.basic, pair: '1414:008c', soft: true }], samples: [eng(L.basic, '3D', 4)] },
+  // A display-only copy (soft) of the integrated model is active too: it is no candidate.
+  { name: 'soft-copy', controllers: [NV, IGPU], registry: [...REG, { luid: KEY.copy, pair: '8086:5678', soft: true }], samples: FOUR },
+  // A soft adapter of another model shares the NVIDIA GPU's LUID: a conflict.
+  { name: 'soft-conflict', controllers: [NV, IGPU], registry: [...REG, { luid: KEY.nv, pair: '1414:008c', soft: true }], samples: FOUR },
   { name: 'one-not-its-own', controllers: [IGPU], registry: [REG[1]], samples: [eng(L.nv, '3D', 60)] },
   { name: 'inventory', controllers: [NV, IGPU], registry: REG, samples: [], note: 'skipped by -NoDxgi' },
   { name: 'processes', controllers: [NV, IGPU], registry: REG, samples: [eng(L.nv, '3D', 25, '{pid}'), mem(L.nv, 10)] },
@@ -230,6 +237,12 @@ test('one controller is tied to the only LUID the counters report, and to no oth
   assert.deepStrictEqual(view(get('one-not-its-own')), [['Intel Test Graphics', null, null, null]]);
   // A GPU without a PCI vendor and device pair cannot be compared with the registry.
   assert.deepStrictEqual(view(get('one-acpi')), [['Arm Test GPU', 9, null, null]]);
+  assert.deepStrictEqual(view(get('x-one-nopair-software')), [['Arm Test GPU', null, null, null]]);
+});
+
+test('soft registry adapters (software, display-only) are never a tie, but their LUIDs count as taken', { skip: SKIP }, () => {
+  assert.deepStrictEqual(view(get('soft-copy')), [['NVIDIA Test GPU', 40, 1024, 50], ['Intel Test Graphics', 5, 128, 300]]);
+  assert.deepStrictEqual(view(get('soft-conflict')), [['NVIDIA Test GPU', null, null, null], ['Intel Test Graphics', 5, 128, 300]]);
 });
 
 test('DXGI failing: the snapshot carries the reason, and the first, counter-free snapshot shows no load', { skip: SKIP }, () => {
@@ -247,12 +260,14 @@ test('the reason is one line of at most 300 characters, without the user\'s fold
   assert.equal(get('note-skip').note, 'skipped by -NoDxgi');
 });
 
-test('registry adapters: current, rendering or computing, not software; LUIDs as the counters spell them', { skip: SKIP }, () => {
+test('registry adapters: current ones only, software and display-only ones marked soft; LUIDs as the counters spell them', { skip: SKIP }, () => {
   assert.deepStrictEqual(get('registry').registry, [
-    { luid: '0_1002b', pair: '10de:1234' },
-    { luid: '0_1001a', pair: '8086:5678' },
-    { luid: '0_1005e', pair: '1234:0009' },
-    { luid: '2_7', pair: '1002:73ff' },
+    { luid: '0_1002b', pair: '10de:1234', soft: false },
+    { luid: '0_1003c', pair: '1414:008c', soft: true },
+    { luid: '0_1004d', pair: '8086:5678', soft: true },
+    { luid: '0_1001a', pair: '8086:5678', soft: false },
+    { luid: '0_1005e', pair: '1234:0009', soft: false },
+    { luid: '2_7', pair: '1002:73ff', soft: false },
   ]);
 });
 

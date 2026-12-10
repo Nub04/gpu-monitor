@@ -221,8 +221,9 @@ if ($DxgiAdapters.Count -eq 0) {
 # D3DKMT_ADAPTERTYPE (1: renders, 4: software, 0x800: compute only). The keys are not a
 # documented interface, so they are used only for ties that are certain
 # (Get-FallbackTies). Keys of adapters not seen since an earlier start carry an older
-# LastSeen than the DirectX key itself, and are left out, as are software adapters and
-# those that neither render nor compute (a display-only copy of a GPU). Returns LUIDs
+# LastSeen than the DirectX key itself, and are left out. Software adapters and those
+# that neither render nor compute (a display-only copy of a GPU) are kept, marked soft:
+# they can never be a GPU's tie, but their LUIDs still count as taken. Returns LUIDs
 # as 'high_low' in hex, like Get-CanonLuid, and the PCI vendor and device as 'vvvv:dddd'.
 function Get-RegistryAdapters {
     param([string]$Root = 'HKLM:\SOFTWARE\Microsoft\DirectX')
@@ -240,14 +241,16 @@ function Select-RegistryAdapters {
     foreach ($p in @($Keys)) {
         if (-not $p -or $null -eq $p.AdapterLuid -or $null -eq $p.VendorId -or $null -eq $p.DeviceId) { continue }
         if ($null -ne $LastSeen -and $p.LastSeen -ne $LastSeen) { continue }
+        $soft = $false
         if ($null -ne $p.AdapterType) {
             $t = [int64]$p.AdapterType
-            if (-not ($t -band 0x801) -or ($t -band 4)) { continue }
+            $soft = [bool](-not ($t -band 0x801) -or ($t -band 4))
         }
         $l = [int64]$p.AdapterLuid
         $out += [pscustomobject]@{
             luid = Format-Luid $l
             pair = ('{0:x4}:{1:x4}' -f [int64]$p.VendorId, [int64]$p.DeviceId)
+            soft = $soft
         }
     }
     return $out
@@ -257,11 +260,12 @@ function Select-RegistryAdapters {
 # or $null per controller, in order. A controller gets a LUID only when the tie is
 # certain:
 #  - its PCI vendor and device pair is unique among the controllers, matches exactly one
-#    registry adapter whose LUID the counters report, and no registry adapter of another
-#    pair has that LUID; or
-#  - it is the only controller, the counters report exactly one LUID, and the registry
-#    does not give that LUID to an adapter of another pair. A controller without a PCI
-#    pair (an ACPI GPU, as on Arm) cannot be compared with the registry, and is tied.
+#    registry adapter that is not soft and whose LUID the counters report, and no
+#    registry adapter of another pair, soft or not, has that LUID; or
+#  - it is the only controller, the counters report exactly one LUID, no soft registry
+#    adapter has that LUID, and the registry does not give it to an adapter of another
+#    pair. A controller without a PCI pair (an ACPI GPU, as on Arm) cannot be compared
+#    with the registry's pairs, and is tied unless the LUID is a soft adapter's.
 # Every adapter is usually phys_0 in the counter names, so the phys number says nothing
 # about which controller is which. A controller without a certain tie shows its load
 # and memory as not available, never another GPU's.
@@ -280,15 +284,15 @@ function Get-FallbackTies {
     for ($k = 0; $k -lt $n; $k++) {
         $p = $pairs[$k]
         if (-not $p -or $pairCount[$p] -ne 1) { continue }
-        $found = @(@($Registry) | Where-Object { $_.pair -eq $p -and $Active.ContainsKey($_.luid) } | ForEach-Object { $_.luid } | Select-Object -Unique)
+        $found = @(@($Registry) | Where-Object { $_.pair -eq $p -and -not $_.soft -and $Active.ContainsKey($_.luid) } | ForEach-Object { $_.luid } | Select-Object -Unique)
         if ($found.Count -ne 1) { continue }
         $other = @(@($Registry) | Where-Object { $_.luid -eq $found[0] -and $_.pair -ne $p })
         if ($other.Count -eq 0) { $ties[$k] = $found[0] }
     }
     if ($n -eq 1 -and -not $ties[0] -and $Active.Count -eq 1) {
         $only = @($Active.Keys)[0]
-        $other = @()
-        if ($pairs[0]) { $other = @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.pair -ne $pairs[0] }) }
+        $other = @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.soft })
+        if ($pairs[0]) { $other += @(@($Registry) | Where-Object { $_.luid -eq $only -and $_.pair -ne $pairs[0] }) }
         if ($other.Count -eq 0) { $ties[0] = $only }
     }
     return ,$ties
