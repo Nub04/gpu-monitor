@@ -23,7 +23,7 @@ You can sort the table by any column, filter it by name, PID or detail, and end 
 - `gpuMonitor.unfocusedDelayMs` (15000): how long the window must be in the background before the slower interval starts.
 - `gpuMonitor.pauseOnBatteryWhenUnfocused` (true): stop sampling in a background window while on battery.
 - `gpuMonitor.nvidia.allowSleep` (true): do not read NVIDIA sensors while the discrete GPU is asleep, and pause them after 30 s of idleness so that it can go to sleep.
-- `gpuMonitor.wsl.processLookup` (`user`): `off`, `user` or `root`. With `user`, Linux processes owned by other users, such as a service running as root, are not listed. In a window connected to WSL, `off` leaves the table to what nvidia-smi reports, and `user` and `root` both list the processes VS Code may read, which are your own unless VS Code runs as root.
+- `gpuMonitor.wsl.processLookup` (`user`): `off`, `user` or `root`. With `user`, Linux processes owned by other users, such as a service running as root, are not listed. In a window connected to WSL, `off` leaves the table to what nvidia-smi reports, and `user` and `root` both list the processes VS Code may read, which are your own. When VS Code runs as root, `user` lists root's own processes and `root` lists all of them.
 - `gpuMonitor.processes.maxRows` (30): rows in the process table.
 - `gpuMonitor.collector.nativeAot` (true): when the helper has to be built on your machine, build it as a Native AOT program.
 - `gpuMonitor.collector.efficiencyMode` (true): run the Windows collector at below-normal priority with EcoQoS.
