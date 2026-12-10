@@ -6,7 +6,7 @@ import path = require('path');
 import readline = require('readline');
 import { performance } from 'perf_hooks';
 import { NvidiaSource, mergeNvidia, rowToAdapter } from './nvidia';
-import { WslResolver, WslProcess, DxgScanner, linuxStart } from './wsl';
+import { WslResolver, WslProcess, DxgScanner, linuxStart, readProcLabel, UNSAFE_CHARS } from './wsl';
 import { HELPER_SHA256 } from './helperHashes';
 import { bundledHelper } from './helper';
 
@@ -1626,14 +1626,11 @@ export class GpuService implements vscode.Disposable {
         continue;
       }
       const pid = parseInt(f[0], 10);
-      let detail: string | null = null;
-      try {
-        // Only a leading sub-command or script name; full argument lists can hold secrets.
-        const arg = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')[1] ?? '';
-        detail = /^[^-][^\s=]{0,59}$/.test(arg) ? path.basename(arg) : null;
-      }
-      catch { /* other user or gone */ }
-      const name = path.basename(f[1]);
+      // Name and detail by the rule of the /proc rows, which this row replaces for the same
+      // PID: full argument lists can hold secrets. Without /proc (another user's process,
+      // or gone), the name nvidia-smi gives, cleaned the same way, and no detail.
+      const { name, detail } = readProcLabel(pid)
+        ?? { name: path.basename(f[1]).replace(UNSAFE_CHARS, ' ').trim().slice(0, 64), detail: null };
       rows.push({ pid, name, title: name, detail, path: f[1], util: null, memMB: parseFloat(f[2]) || 0, sharedMB: 0, gpu: 0, start: linuxStart(pid) });
     }
     return rows;

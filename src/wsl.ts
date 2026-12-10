@@ -574,13 +574,7 @@ export class DxgScanner {
   /** A table row for a process found holding the device, or null if it is gone. */
   private describe(pid: number): ProcessRow | null {
     const dir = `${this.root}/${pid}`;
-    let label: { name: string; detail: string | null } | null;
-    try {
-      label = procLabel(fs.readFileSync(`${dir}/comm`, 'utf8'), readHead(`${dir}/cmdline`, 1024));
-    }
-    catch {
-      return null;
-    }
+    const label = readProcLabel(pid, this.root);
     const start = linuxStart(pid, this.root);
     if (!label || !start) {
       return null;
@@ -599,3 +593,19 @@ export class DxgScanner {
 
 /** Where new scanners look. The tests point these away from the real /proc. */
 export const DXG_DEFAULTS = { root: '/proc', dev: '/dev/dxg' };
+
+/**
+ * Name and detail for the Linux process pid, from its comm and the first 1 KB of its
+ * cmdline under root, by procLabel's rules. Used for the rows the /proc scan finds and
+ * for the ones nvidia-smi lists, so a row reads the same whichever source found it. null
+ * when they cannot be read (another user's process, or one that is gone) or give no name.
+ */
+export function readProcLabel(pid: number, root = '/proc'): { name: string; detail: string | null } | null {
+  const dir = `${root}/${pid | 0}`;
+  try {
+    return procLabel(fs.readFileSync(`${dir}/comm`, 'utf8'), readHead(`${dir}/cmdline`, 1024));
+  }
+  catch {
+    return null;
+  }
+}

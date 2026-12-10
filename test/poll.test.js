@@ -336,3 +336,64 @@ test('a process list that arrives after the dashboard was closed is not kept', {
     svc.dispose();
   }
 });
+
+test('nvidia-smi rows take their name and detail by the same rule as the /proc rows', { skip: ONLY_LINUX }, async () => {
+  // Real processes, so their /proc entries are real: a shell started through a link named
+  // python3 is "python3 <script>" in /proc. Each script waits on its stdin, which this
+  // test holds, so none outlives the test.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-monitor-label-'));
+  fs.symlinkSync('/bin/sh', path.join(dir, 'python3'));
+  const marked = 'run‮txt.py';
+  for (const f of ['secret_token', marked]) {
+    fs.writeFileSync(path.join(dir, f), 'read x\n');
+  }
+  const cp = require('child_process');
+  const kids = ['secret_token', marked].map(f => cp.spawn(path.join(dir, 'python3'), [f], { cwd: dir, stdio: ['pipe', 'ignore', 'ignore'] }));
+  // A PID no process has (above Linux's highest), so nothing of it can be read from /proc.
+  const gone = 99999999;
+  const apps = process.env.FAKE_SMI_APPS;
+  smi.apps([`${kids[0].pid}, /usr/bin/python3, 100`, `${kids[1].pid}, /usr/bin/python3, 50`, `${gone}, /opt/py\u0085thon‮, 10`]);
+  const { svc, snaps } = make();
+  try {
+    await until(() => kids.every(k => {
+      try {
+        return fs.readFileSync(`/proc/${k.pid}/cmdline`, 'utf8').includes('\0');
+      }
+      catch {
+        return false;
+      }
+    }), 3000);
+    svc.start();
+    svc.setProcessDetail(true, true);
+    const has = (s) => [kids[0].pid, kids[1].pid, gone].every(pid => s.processes.some(p => p.pid === pid));
+    await until(() => snaps.some(has), 4000);
+    const last = snaps.filter(has).pop();
+    assert.ok(last, 'no snapshot with the three rows');
+    const row = (pid) => last.processes.find(p => p.pid === pid);
+    // Not a script file name: an interpreter's argument may be a key, so no detail, as
+    // for a /proc row.
+    assert.equal(row(kids[0].pid).name, 'python3');
+    assert.equal(row(kids[0].pid).detail, null);
+    // A direction mark becomes a space, so "run txt.py" is no script name either.
+    assert.equal(row(kids[1].pid).detail, null);
+    // Without /proc, the name nvidia-smi gives, without controls or direction marks.
+    assert.equal(row(gone).name, 'py thon');
+    assert.equal(row(gone).title, 'py thon');
+    assert.equal(row(gone).detail, null);
+    assert.equal(row(gone).memMB, 10);
+  }
+  finally {
+    svc.dispose();
+    for (const k of kids) {
+      k.stdin.end();
+      k.kill();
+    }
+    if (apps === undefined) {
+      delete process.env.FAKE_SMI_APPS;
+    }
+    else {
+      process.env.FAKE_SMI_APPS = apps;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
