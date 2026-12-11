@@ -1,0 +1,10 @@
+{
+	"name": "gpu-monitor-smoke-host",
+	"description": "Stands in as the development extension, which VS Code needs to run tests, so that the installed GPU Monitor package is the one tested. It has no code.",
+	"version": "0.0.0",
+	"publisher": "test",
+	"private": true,
+	"engines": {
+		"vscode": "^1.146.0"
+	}
+}
