@@ -1,0 +1,59 @@
+name: Publish
+
+# Publishes the .vsix files of a GitHub Release to the Visual Studio Marketplace.
+# Started by hand. The marketplace environment asks for approval before the job runs.
+# The files must match the SHA-256 values in .github/publish/<tag>.sha256.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v1.2.3
+        required: true
+        type: string
+
+run-name: Publish ${{ inputs.tag }}
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write # trusted publishing: no stored token
+    defaults:
+      run:
+        shell: bash
+        working-directory: .github/publish
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Download the release files and check them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a release tag"; exit 1; }
+          [[ -f "$TAG.sha256" ]] || { echo "No $TAG.sha256 on main"; exit 1; }
+          mkdir vsix
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.vsix' --dir vsix
+          cd vsix
+          sha256sum --check --strict "../$TAG.sha256"
+          [[ "$(ls | wc -l)" -eq "$(wc -l < "../$TAG.sha256")" ]] || { echo "The release has a .vsix that is not listed"; exit 1; }
+      - name: Install vsce
+        run: npm ci --ignore-scripts --no-fund
+      - name: Publish
+        run: ./node_modules/.bin/vsce publish --oidc --skip-duplicate --packagePath vsix/*.vsix
